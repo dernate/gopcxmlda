@@ -186,6 +186,9 @@ type TItem struct {
 //	ArrayOfDouble, ArrayOfDecimal              float64
 //	ArrayOfDateTime                            time.Time
 //
+// A dateTime may end a day with 24:00:00, which is the first instant of the following day; as
+// a time, 24:00:00 is the same as 00:00:00.
+//
 // Each element of an ArrayOfAnyType has a type of its own and decodes as in the first
 // table; a nested array is a []interface{} again.
 //
