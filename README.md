@@ -341,14 +341,17 @@ A returned `TProperties.Name` carries whatever prefix the server chose
 (`ns1:accessRights` or `accessRights`), so compare the local name.
 
 ### Errors
-A SOAP fault is returned as `*SoapFaultError`. `*OpcResponseError` is returned if and
-only if the response has at least one error code (`E_...`), as the `ResultID` of an item or
-property or in an `<Errors>` element; the response is returned as well, with the values of
-the items that did not fail. `<Errors>` only adds texts: without `ReturnErrorText` (off by
-default in `Browse` and `GetProperties`) the error has no `Text`, but its `Items` still name
-what failed. A single property that an element doesn't have (`E_INVALIDPID`) is enough to
-make `Browse` or `GetProperties` return this error, so use `errors.As` to tell it from a
-failed call.
+A SOAP fault is returned as `*SoapFaultError`, even if it has no faultcode. A response with
+neither a SOAP fault nor the response element of the called operation, such as the login
+page of a proxy, is an error too, and nothing of it is returned.
+
+`*OpcResponseError` is returned if and only if the response has at least one error code
+(`E_...`), as the `ResultID` of an item or property or in an `<Errors>` element; the
+response is returned as well, with the values of the items that did not fail. `<Errors>`
+only adds texts: without `ReturnErrorText` (off by default in `Browse` and `GetProperties`)
+the error has no `Text`, but its `Items` still name what failed. A single property that an
+element doesn't have (`E_INVALIDPID`) is enough to make `Browse` or `GetProperties` return
+this error, so use `errors.As` to tell it from a failed call.
 
 Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or `S_DATAQUEUEOVERFLOW`, with which
 the response is usable, produce no error: look for them in `ItemResults()`. If the response

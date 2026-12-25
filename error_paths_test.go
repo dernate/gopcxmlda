@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -370,5 +371,159 @@ func TestEmptyNamespaceDefaultsToNs0(t *testing.T) {
 	_, _ = s.GetStatus(context.Background(), &crh, "")
 	if !strings.Contains(body, "<ns0:GetStatus ") {
 		t.Fatalf("expected the ns0 prefix by default, got: %s", body)
+	}
+}
+
+// TestResponseToAnotherQuestionIsAnError checks that a well-formed document which holds
+// neither the response element of the called operation nor a SOAP fault fails the call:
+// an operation yields one of the two (p. 21, section 2.6).
+func TestResponseToAnotherQuestionIsAnError(t *testing.T) {
+	ctx := context.Background()
+	items := []TItem{{ItemName: "A", Value: TValue{Value: 1}}}
+	// Each call reports whether it returned a zero result.
+	calls := map[string]func(s *Server) (bool, error){
+		"GetStatus": func(s *Server) (bool, error) {
+			crh := ""
+			r, err := s.GetStatus(ctx, &crh, "")
+			return reflect.DeepEqual(r, TGetStatus{}), err
+		},
+		"Read": func(s *Server) (bool, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Read(ctx, items, &crh, &cih, "", nil)
+			return reflect.DeepEqual(r, TRead{}), err
+		},
+		"Write": func(s *Server) (bool, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Write(ctx, items, &crh, &cih, "", nil)
+			return reflect.DeepEqual(r, TWrite{}), err
+		},
+		"Subscribe": func(s *Server) (bool, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Subscribe(ctx, items, &crh, &cih, "", true, 1000, nil)
+			return reflect.DeepEqual(r, TSubscribe{}), err
+		},
+		"SubscriptionPolledRefresh": func(s *Server) (bool, error) {
+			crh := ""
+			r, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, nil, TServerTime{UseClientTime: true})
+			return reflect.DeepEqual(r, TSubscriptionPolledRefresh{}), err
+		},
+		"SubscriptionCancel": func(s *Server) (bool, error) {
+			crh := ""
+			ok, err := s.SubscriptionCancel(ctx, "sub1", "", &crh)
+			return !ok, err
+		},
+		"Browse": func(s *Server) (bool, error) {
+			crh := ""
+			r, err := s.Browse(ctx, "", &crh, "", TBrowseOptions{})
+			return reflect.DeepEqual(r, TBrowse{}), err
+		},
+		"GetProperties": func(s *Server) (bool, error) {
+			crh := ""
+			r, err := s.GetProperties(ctx, items, TPropertyOptions{}, &crh, "")
+			return reflect.DeepEqual(r, TGetProperties{}), err
+		},
+	}
+	if len(calls) != len(soapActions) {
+		t.Fatalf("expected all %d operations to be covered, got %d", len(soapActions), len(calls))
+	}
+	const loginPage = `<html><body><h1>Login</h1></body></html>`
+	otherResponse := func(operation string) string {
+		if operation == "Read" {
+			return "WriteResponse"
+		}
+		return "ReadResponse"
+	}
+
+	for operation, call := range calls {
+		other := otherResponse(operation)
+		for _, tc := range []struct {
+			name, document, found string
+			status                int
+		}{
+			{"HTML page", loginPage, "<html>", http.StatusOK},
+			{"HTML page with HTTP 500", loginPage, "<html>", http.StatusInternalServerError},
+			{"empty Body", soapEnvelope(""), "empty SOAP Body", http.StatusOK},
+			{"response of another operation", soapEnvelope(`<` + other + `/>`), "<" + other + ">", http.StatusOK},
+			{"unrelated element", soapEnvelope(`<Something/>`), "<Something>", http.StatusOK},
+			{"response element too deep", soapEnvelope(`<Something><` + operation + `Response/></Something>`), "<Something>", http.StatusOK},
+		} {
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.document))
+				})
+				defer ts.Close()
+				zero, err := call(s)
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				if !zero {
+					t.Error("expected a zero result")
+				}
+				wanted := []string{operation + "Response", tc.found}
+				if tc.status != http.StatusOK {
+					wanted = append(wanted, "500")
+				}
+				for _, part := range wanted {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("expected %q in the error, got: %v", part, err)
+					}
+				}
+			})
+		}
+
+		// A server with sloppy namespaces is still understood.
+		for name, document := range map[string]string{
+			"foreign namespace": soapEnvelope(`<odd-1:` + operation + `Response xmlns:odd-1="http://example.invalid/other"/>`),
+			"undeclared prefix": soapEnvelope(`<x:` + operation + `Response/>`),
+			"no SOAP namespace": `<Envelope><Body><` + operation + `Response/></Body></Envelope>`,
+			"further elements":  soapEnvelope(`<multiRef/><` + operation + `Response/>`),
+		} {
+			t.Run(operation+"/"+name, func(t *testing.T) {
+				s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = w.Write([]byte(document))
+				})
+				defer ts.Close()
+				if _, err := call(s); err != nil {
+					t.Errorf("expected no error, got: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// TestFaultWithoutFaultCodeIsAFault checks that a SOAP fault is recognized by its element,
+// not by its faultcode: a failed operation must not look like a success (p. 21, section
+// 2.6).
+func TestFaultWithoutFaultCodeIsAFault(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fault string
+		want  SoapFaultError
+	}{
+		"missing faultcode": {`<SOAP-ENV:Fault><faultstring>server failed</faultstring><detail>disk full</detail></SOAP-ENV:Fault>`,
+			SoapFaultError{FaultString: "server failed", Detail: "disk full"}},
+		"empty faultcode": {`<x:Fault xmlns:x="http://schemas.xmlsoap.org/soap/envelope/"><faultcode/><faultstring>server failed</faultstring></x:Fault>`,
+			SoapFaultError{FaultString: "server failed"}},
+		"empty fault": {`<Fault/>`, SoapFaultError{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bodyServer(t, tc.fault)
+			crh := ""
+			response, err := s.GetStatus(context.Background(), &crh, "")
+			var faultErr *SoapFaultError
+			if !errors.As(err, &faultErr) {
+				t.Fatalf("GetStatus: expected a *SoapFaultError, got: %v", err)
+			}
+			if *faultErr != tc.want {
+				t.Errorf("expected %+v, got %+v", tc.want, *faultErr)
+			}
+			if response.Fault.FaultString != tc.want.FaultString {
+				t.Errorf("expected the fault in the response as well, got %+v", response.Fault)
+			}
+			ok, err := s.SubscriptionCancel(context.Background(), "sub1", "", &crh)
+			if ok || !errors.As(err, &faultErr) {
+				t.Errorf("SubscriptionCancel: expected false and a *SoapFaultError, got %t and %v", ok, err)
+			}
+		})
 	}
 }

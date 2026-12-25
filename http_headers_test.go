@@ -34,7 +34,7 @@ func (h *headerRecorder) last() (contentType, soapAction string) {
 
 // callEveryMethod invokes each public Server method once and reports the operation
 // name alongside, so a test can check the headers each request was sent with.
-// Errors are ignored: the recorder answers with an empty envelope, which some methods
+// Errors are ignored: the recorder answers with an empty envelope, which the methods
 // legitimately reject, and only the request side is under test.
 func callEveryMethod(s *Server, after func(operation string)) {
 	ctx := context.Background()

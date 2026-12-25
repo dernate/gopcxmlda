@@ -459,8 +459,7 @@ func (r *TBaseResult) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 // UnmarshalXML decodes a TSoapError without the whitespace around the faultcode and the
 // faultstring. The specification's fault example puts both on lines of their own (p. 21,
 // section 2.6), and that layout is not part of the QName or the message. A faultcode of
-// only whitespace is kept as sent: trimmed to "" it would no longer be reported as a
-// fault, and the failed operation would look like a success.
+// only whitespace is kept as sent.
 func (f *TSoapError) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type plainError TSoapError
 	aux := (*plainError)(f)
