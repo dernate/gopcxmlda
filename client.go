@@ -296,6 +296,10 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // ReturnValuesOnReply is always sent as true.
 //
+// A Go int or uint is inferred as int or unsignedInt, which are 32-bit. A number outside
+// the range of these two types, inferred or set, is an error, and nothing is sent; pass
+// larger values as int64 or uint64 (long, unsignedLong).
+//
 // Returns:
 // - (TWrite): The write result as a TWrite struct.
 // - (error): An error if any issues occur during the request.

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -971,4 +972,95 @@ func TestPolledRefreshSendsHoldTimeOnlyIfATimeIsGiven(t *testing.T) {
 			t.Errorf("expected a HoldTime about 1s after the client time, got %q (%v)", match[1], err)
 		}
 	})
+}
+
+// TestWriteRejectsIntegersOutsideThe32BitTypes pins down that nothing is sent for an
+// integer that int or unsignedInt, which are 32-bit (p. 23, section 2.7.1), can't hold,
+// whether the type is inferred or set by the caller.
+func TestWriteRejectsIntegersOutsideThe32BitTypes(t *testing.T) {
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("server contacted despite a value out of range")
+	})
+	defer ts.Close()
+
+	// Variables, so that the conversions to int and uint compile on 32-bit platforms.
+	tooBig, tooSmall := int64(5_000_000_000), int64(-5_000_000_000)
+	type counter int64
+	cases := map[string]struct {
+		value TValue
+		want  []string // parts of the error besides the item's name
+	}{
+		"int64 as int":                {TValue{Type: "int", Value: tooBig}, []string{"5000000000", "for int "}},
+		"int64 below int":             {TValue{Type: "int", Value: int64(math.MinInt32) - 1}, []string{"-2147483649", "for int "}},
+		"uint64 as int":               {TValue{Type: "int", Value: uint64(math.MaxInt32) + 1}, []string{"2147483648", "for int "}},
+		"named int as int":            {TValue{Type: "int", Value: counter(tooBig)}, []string{"5000000000", "for int "}},
+		"*big.Int as int":             {TValue{Type: "int", Value: big.NewInt(tooBig)}, []string{"5000000000", "for int "}},
+		"whole float64 as int":        {TValue{Type: "int", Value: 5e9}, []string{"5000000000", "for int "}},
+		"int64 as unsignedInt":        {TValue{Type: "unsignedInt", Value: tooBig}, []string{"5000000000", "for unsignedInt "}},
+		"negative as unsignedInt":     {TValue{Type: "unsignedInt", Value: -1}, []string{"-1", "for unsignedInt "}},
+		"[]int64 as ArrayOfInt":       {TValue{Type: "ArrayOfInt", Value: []int64{1, tooBig}}, []string{"element 1", "5000000000", "for int "}},
+		"array as ArrayOfInt":         {TValue{Type: "ArrayOfInt", Value: [1]int64{tooSmall}}, []string{"element 0", "-5000000000", "for int "}},
+		"negative in unsigned array":  {TValue{Type: "ArrayOfUnsignedInt", Value: []int{-1}}, []string{"element 0", "-1", "for unsignedInt "}},
+		"[]uint64 as ArrayOfUnsigned": {TValue{Type: "ArrayOfUnsignedInt", Value: []uint64{uint64(math.MaxUint32) + 1}}, []string{"element 0", "4294967296", "for unsignedInt "}},
+	}
+	if strconv.IntSize > 32 {
+		for name, tc := range map[string]struct {
+			value TValue
+			want  []string
+		}{
+			"int":            {TValue{Value: int(tooBig)}, []string{"5000000000", "for int "}},
+			"negative int":   {TValue{Value: int(tooSmall)}, []string{"-5000000000", "for int "}},
+			"uint":           {TValue{Value: uint(tooBig)}, []string{"5000000000", "for unsignedInt "}},
+			"[]int":          {TValue{Value: []int{1, int(tooBig)}}, []string{"element 1", "5000000000", "for int "}},
+			"[]uint":         {TValue{Value: []uint{uint(tooBig)}}, []string{"element 0", "5000000000", "for unsignedInt "}},
+			"int in anyType": {TValue{Type: "ArrayOfAnyType", Value: []interface{}{"a", int(tooBig)}}, []string{"element 1", "for int "}},
+			"uint in nested anyType": {TValue{Type: "ArrayOfAnyType", Value: []interface{}{[]interface{}{uint(tooBig)}}},
+				[]string{"element 0", "for unsignedInt "}},
+			"[]int in anyType": {TValue{Type: "ArrayOfAnyType", Value: []interface{}{[]int{int(tooBig)}}},
+				[]string{"element 0", "for int "}},
+		} {
+			cases[name] = tc
+		}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			crh, cih := "", []string(nil)
+			items := []TItem{{ItemName: "Plant/Small", Value: TValue{Value: 1}}, {ItemName: "Plant/Counter", Value: tc.value}}
+			_, err := s.Write(context.Background(), items, &crh, &cih, "", nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, part := range append(tc.want, `"Plant/Counter"`, "int64", "uint64") {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("expected %q in the error: %v", part, err)
+				}
+			}
+		})
+	}
+}
+
+// TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes checks that values in range are sent
+// as before, with the type inferred as before, and that long holds what int can't.
+func TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes(t *testing.T) {
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Value: int(math.MaxInt32)}, `xsi:type="xsd:int">2147483647<`},
+		{TValue{Value: int(math.MinInt32)}, `xsi:type="xsd:int">-2147483648<`},
+		{TValue{Value: uint(math.MaxUint32)}, `xsi:type="xsd:unsignedInt">4294967295<`},
+		{TValue{Value: uint(0)}, `xsi:type="xsd:unsignedInt">0<`},
+		{TValue{Value: []int{math.MinInt32, math.MaxInt32}},
+			`<ns1:int>-2147483648</ns1:int><ns1:int>2147483647</ns1:int>`},
+		{TValue{Value: []uint{math.MaxUint32}}, `<ns1:unsignedInt>4294967295</ns1:unsignedInt>`},
+		{TValue{Type: "int", Value: int64(math.MaxInt32)}, `xsi:type="xsd:int">2147483647<`},
+		{TValue{Type: "unsignedInt", Value: uint64(math.MaxUint32)}, `xsi:type="xsd:unsignedInt">4294967295<`},
+		{TValue{Type: "int", Value: 2e9}, `xsi:type="xsd:int">2000000000<`},
+		{TValue{Value: int64(5_000_000_000)}, `xsi:type="xsd:long">5000000000<`},
+		{TValue{Value: uint64(5_000_000_000)}, `xsi:type="xsd:unsignedLong">5000000000<`},
+	} {
+		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value.Value, tc.value.Value, tc.want, got)
+		}
+	}
 }
