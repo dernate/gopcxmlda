@@ -190,6 +190,10 @@ type TItem struct {
 // subscribed item that has no value yet. Type and Namespace are then only set if the
 // server named a type along with xsi:nil. Null elements of an ArrayOfAnyType are nil too.
 //
+// An empty number or boolean, without xsi:nil, is a decoding error, also as an element of
+// an array: it is not read as 0 or false. The elements of a typed array can't be null, so
+// this includes an empty one marked xsi:nil, except in ArrayOfString, where it is "".
+//
 // A QName value is kept as sent, including its prefix, which the server chooses.
 //
 // For values the server transmits in a substitute type (date/time as dateTime,

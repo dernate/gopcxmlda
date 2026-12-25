@@ -741,3 +741,67 @@ func TestValueDecodesOPCQualityDefaults(t *testing.T) {
 		}
 	}
 }
+
+// numericAndBooleanTypes maps the scalar types whose lexical space doesn't contain the
+// empty string to their array types.
+var numericAndBooleanTypes = map[string]string{
+	"boolean": "ArrayOfBoolean", "float": "ArrayOfFloat", "double": "ArrayOfDouble", "decimal": "ArrayOfDecimal",
+	"long": "ArrayOfLong", "int": "ArrayOfInt", "short": "ArrayOfShort", "byte": "ArrayOfByte",
+	"unsignedLong": "ArrayOfUnsignedLong", "unsignedInt": "ArrayOfUnsignedInt",
+	"unsignedShort": "ArrayOfUnsignedShort", "unsignedByte": "ArrayOfUnsignedByte",
+}
+
+// TestValueRejectsEmptyNumbersAndBooleans pins down that an empty number or boolean is an
+// error naming the type, not a 0 or false the server never sent.
+func TestValueRejectsEmptyNumbersAndBooleans(t *testing.T) {
+	open := func(typ string) string { return `<Value ` + valueNamespaces + ` xsi:type="` + typ + `">` }
+	for typ, arrayType := range numericAndBooleanTypes {
+		cases := map[string]struct{ doc, named string }{
+			"empty":            {open("xsd:"+typ) + `</Value>`, typ},
+			"whitespace":       {open("xsd:"+typ) + " \r\n\t </Value>", typ},
+			"child element":    {open("xsd:"+typ) + `<int>5</int></Value>`, typ},
+			"anyType element":  {open("ns1:ArrayOfAnyType") + `<anyType xsi:type="xsd:` + typ + `"/></Value>`, typ},
+			"array element":    {open("ns1:"+arrayType) + `<` + typ + `></` + typ + `></Value>`, arrayType},
+			"array whitespace": {open("ns1:"+arrayType) + `<` + typ + `> </` + typ + `></Value>`, arrayType},
+			// Typed array elements are not nillable, and their Go values can't be null.
+			"nil array element": {open("ns1:"+arrayType) + `<` + typ + ` xsi:nil="true"/></Value>`, arrayType},
+		}
+		for name, tc := range cases {
+			t.Run(typ+"/"+name, func(t *testing.T) {
+				v, err := decodeValue(t, tc.doc)
+				if err == nil {
+					t.Fatalf("expected an error, got %#v", v.Value)
+				}
+				if !strings.Contains(err.Error(), "empty") || !strings.Contains(err.Error(), tc.named) {
+					t.Errorf("expected an error about an empty %s, got: %v", tc.named, err)
+				}
+			})
+		}
+	}
+
+	// "TRUE" is no xsd:boolean, so this is not a null value.
+	if v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:int" xsi:nil="TRUE"/>`); err == nil {
+		t.Errorf("expected an error for an empty int with xsi:nil=\"TRUE\", got %#v", v.Value)
+	}
+}
+
+// TestValueKeepsNullsAndEmptyStrings pins down what stays allowed next to
+// TestValueRejectsEmptyNumbersAndBooleans.
+func TestValueKeepsNullsAndEmptyStrings(t *testing.T) {
+	for typ := range numericAndBooleanTypes {
+		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:`+typ+`" xsi:nil="true"/>`)
+		if err != nil || v.Value != nil {
+			t.Errorf("%s: expected a nil value, got %#v, %v", typ, v.Value, err)
+		}
+	}
+	v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:ArrayOfString">`+
+		`<string xsi:nil="true"/><string></string></Value>`)
+	if err != nil || !reflect.DeepEqual(v.Value, []interface{}{"", ""}) {
+		t.Errorf(`expected ["" ""], got %#v, %v`, v.Value, err)
+	}
+	v, err = decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:ArrayOfAnyType">`+
+		`<anyType xsi:type="xsd:int" xsi:nil="true"/><anyType xsi:type="xsd:string"/></Value>`)
+	if err != nil || !reflect.DeepEqual(v.Value, []interface{}{nil, ""}) {
+		t.Errorf(`expected [nil ""], got %#v, %v`, v.Value, err)
+	}
+}

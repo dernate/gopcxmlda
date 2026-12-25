@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -63,7 +64,8 @@ func isNilElement(attrs []xml.Attr) bool {
 // either single or array values.
 // Array values are handled by the decodeArrayOf function, whereas single values
 // are handled by the switch statement that handles the different types.
-// A null value (xsi:nil="true") is not decoded at all: Value stays nil.
+// A null value (xsi:nil="true") is not decoded at all: Value stays nil. Otherwise an
+// empty number or boolean is an error.
 func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	isNil := isNilElement(start.Attr)
 	typeAttr := findTypeAttr(start.Attr)
@@ -119,7 +121,7 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 		v.Value = strings.TrimSpace(data)
 	case "boolean":
 		var data bool
-		if err := d.DecodeElement(&data, &start); err != nil {
+		if err := decodeNumberOrBool(d, &start, v.Type+" value", &data); err != nil {
 			return err
 		}
 		v.Value = data
@@ -141,43 +143,43 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 		v.Value = parsed
 	case "int":
 		var data int
-		if err := d.DecodeElement(&data, &start); err != nil {
+		if err := decodeNumberOrBool(d, &start, v.Type+" value", &data); err != nil {
 			return err
 		}
 		v.Value = data
 	case "long":
 		var data int64
-		if err := d.DecodeElement(&data, &start); err != nil {
+		if err := decodeNumberOrBool(d, &start, v.Type+" value", &data); err != nil {
 			return err
 		}
 		v.Value = data
 	case "unsignedLong", "unsignedInt":
 		var data uint64
-		if err := d.DecodeElement(&data, &start); err != nil {
+		if err := decodeNumberOrBool(d, &start, v.Type+" value", &data); err != nil {
 			return err
 		}
 		v.Value = data
 	case "short", "byte":
 		var data int16
-		if err := d.DecodeElement(&data, &start); err != nil {
+		if err := decodeNumberOrBool(d, &start, v.Type+" value", &data); err != nil {
 			return err
 		}
 		v.Value = data
 	case "unsignedShort", "unsignedByte":
 		var data uint16
-		if err := d.DecodeElement(&data, &start); err != nil {
+		if err := decodeNumberOrBool(d, &start, v.Type+" value", &data); err != nil {
 			return err
 		}
 		v.Value = data
 	case "float":
 		var data float32
-		if err := d.DecodeElement(&data, &start); err != nil {
+		if err := decodeNumberOrBool(d, &start, v.Type+" value", &data); err != nil {
 			return err
 		}
 		v.Value = data
 	case "double", "decimal":
 		var data float64
-		if err := d.DecodeElement(&data, &start); err != nil {
+		if err := decodeNumberOrBool(d, &start, v.Type+" value", &data); err != nil {
 			return err
 		}
 		v.Value = data
@@ -223,7 +225,7 @@ func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 				value = s
 			case "ArrayOfBoolean":
 				var b bool
-				err := d.DecodeElement(&b, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &b)
 				if err != nil {
 					return err
 				}
@@ -237,77 +239,77 @@ func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 				value = time.Time(t)
 			case "ArrayOfLong":
 				var l int64
-				err := d.DecodeElement(&l, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &l)
 				if err != nil {
 					return err
 				}
 				value = l
 			case "ArrayOfInt":
 				var i int
-				err := d.DecodeElement(&i, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &i)
 				if err != nil {
 					return err
 				}
 				value = i
 			case "ArrayOfUnsignedLong":
 				var l uint64
-				err := d.DecodeElement(&l, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &l)
 				if err != nil {
 					return err
 				}
 				value = l
 			case "ArrayOfUnsignedInt":
 				var i uint
-				err := d.DecodeElement(&i, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &i)
 				if err != nil {
 					return err
 				}
 				value = i
 			case "ArrayOfShort":
 				var s int16
-				err := d.DecodeElement(&s, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &s)
 				if err != nil {
 					return err
 				}
 				value = s
 			case "ArrayOfByte":
 				var b int8
-				err := d.DecodeElement(&b, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &b)
 				if err != nil {
 					return err
 				}
 				value = b
 			case "ArrayOfUnsignedShort":
 				var s uint16
-				err := d.DecodeElement(&s, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &s)
 				if err != nil {
 					return err
 				}
 				value = s
 			case "ArrayOfUnsignedByte":
 				var b uint8
-				err := d.DecodeElement(&b, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &b)
 				if err != nil {
 					return err
 				}
 				value = b
 			case "ArrayOfFloat":
 				var f float32
-				err := d.DecodeElement(&f, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &f)
 				if err != nil {
 					return err
 				}
 				value = f
 			case "ArrayOfDouble":
 				var db float64
-				err := d.DecodeElement(&db, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &db)
 				if err != nil {
 					return err
 				}
 				value = db
 			case "ArrayOfDecimal":
 				var dc float64
-				err := d.DecodeElement(&dc, &se)
+				err := decodeNumberOrBool(d, &se, v.Type+" element", &dc)
 				if err != nil {
 					return err
 				}
@@ -323,6 +325,41 @@ func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 			}
 		}
 	}
+}
+
+// decodeNumberOrBool decodes the element start into dst, a pointer to a bool, an integer
+// or a float, like encoding/xml does, except that empty content is an error: it is in the
+// lexical space of none of these types, and encoding/xml would turn it into 0 or false.
+// what names the value in that error.
+func decodeNumberOrBool(d *xml.Decoder, start *xml.StartElement, what string, dst interface{}) error {
+	var text string
+	if err := d.DecodeElement(&text, start); err != nil {
+		return err
+	}
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return fmt.Errorf("gopcxmlda: empty %s", what)
+	}
+	target := reflect.ValueOf(dst).Elem()
+	switch target.Kind() {
+	case reflect.Bool:
+		parsed, err := strconv.ParseBool(text)
+		target.SetBool(parsed)
+		return err
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		parsed, err := strconv.ParseInt(text, 10, target.Type().Bits())
+		target.SetInt(parsed)
+		return err
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		parsed, err := strconv.ParseUint(text, 10, target.Type().Bits())
+		target.SetUint(parsed)
+		return err
+	case reflect.Float32, reflect.Float64:
+		parsed, err := strconv.ParseFloat(text, target.Type().Bits())
+		target.SetFloat(parsed)
+		return err
+	}
+	return fmt.Errorf("gopcxmlda: can't decode %s into %T", what, dst)
 }
 
 // decodeArrayOfAnyType decodes an ArrayOfAnyType, whose elements each carry their own
