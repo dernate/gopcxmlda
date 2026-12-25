@@ -474,13 +474,16 @@ func valueIsArrayOrSlice(value interface{}) bool {
 	}
 }
 
-// setOpcXmlDaTypes infers and fills in the OPC-XML-DA wire type (Value.Type) for
-// every item whose Value.Type isn't already set. It returns an error - rather than
+// setOpcXmlDaTypes returns a copy of items in which the OPC-XML-DA wire type
+// (Value.Type) is inferred for every item whose Value.Type isn't already set. The
+// caller's items stay unmodified: an inferred type left in them would count as set
+// explicitly in the next Write, even if the value has changed since. It returns an error - rather than
 // silently leaving Value.Type empty - for any such item whose Value.Value is of an
 // unsupported Go type, since building a Write payload from it would otherwise fail deep
 // inside XML marshalling with a much less useful error. A nil Value.Value is an error
 // even if Value.Type is set: a Write always has to supply a value, and there is none.
 func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
+	items = append([]TItem(nil), items...)
 	for i := range items {
 		if items[i].Value.Type == "" || items[i].Value.Value == nil {
 			// Only set the type if it is not already set; a nil value is always an error

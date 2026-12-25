@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +155,34 @@ func TestWriteSendsItemPath(t *testing.T) {
 	}
 	if strings.Count(body, "ItemPath=") != 1 {
 		t.Errorf("expected the second item's empty ItemPath to be omitted, got: %s", body)
+	}
+}
+
+// TestWriteDoesNotModifyItems pins down that Write leaves the caller's items alone. A
+// type written back into them would be taken for an explicitly set one by the next Write
+// and no longer describe a value changed in between.
+func TestWriteDoesNotModifyItems(t *testing.T) {
+	items := []TItem{
+		{ItemName: "Inferred", Value: TValue{Value: 1}},
+		{ItemName: "Explicit", Value: TValue{Type: "short", Value: 1}},
+	}
+	before := append([]TItem(nil), items...)
+	body := writeRequestBody(t, items)
+	if !strings.Contains(body, `<ns1:Value xsi:type="xsd:int">1<`) || !strings.Contains(body, `<ns1:Value xsi:type="xsd:short">1<`) {
+		t.Errorf("expected an inferred int and an explicit short, got: %s", body)
+	}
+	if !reflect.DeepEqual(items, before) {
+		t.Errorf("expected the items to stay unmodified, got %+v", items)
+	}
+
+	items[0].Value.Value = 2.5
+	items[1].Value.Value = 2
+	body = writeRequestBody(t, items)
+	if !strings.Contains(body, `<ns1:Value xsi:type="xsd:double">2.5<`) {
+		t.Errorf("expected the reused item to be sent as double, got: %s", body)
+	}
+	if !strings.Contains(body, `<ns1:Value xsi:type="xsd:short">2<`) {
+		t.Errorf("expected the explicit type to be kept, got: %s", body)
 	}
 }
 
