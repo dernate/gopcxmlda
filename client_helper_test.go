@@ -214,13 +214,24 @@ func TestSoapFaultCodeAndStringAreTrimmed(t *testing.T) {
 	}
 }
 
-// TestWhitespaceOnlyFaultCodeIsNoFault pins down that a faultcode of nothing but
-// whitespace is treated like an empty one.
-func TestWhitespaceOnlyFaultCodeIsNoFault(t *testing.T) {
-	s := bodyServer(t, "<SOAP-ENV:Fault><faultcode>\n  </faultcode></SOAP-ENV:Fault>")
+// TestWhitespaceOnlyFaultCodeIsAFault pins down that a fault whose faultcode is nothing
+// but whitespace is still reported: a failed operation must not look like a success
+// (p. 21, section 2.6).
+func TestWhitespaceOnlyFaultCodeIsAFault(t *testing.T) {
+	const code = "\n  "
+	s := bodyServer(t, "<SOAP-ENV:Fault><faultcode>"+code+"</faultcode><faultstring> server failed </faultstring></SOAP-ENV:Fault>")
 	crh := ""
-	response, err := s.GetStatus(context.Background(), &crh, "")
-	if err != nil || response.Fault.FaultCode != "" {
-		t.Fatalf("expected no fault, got %q and %v", response.Fault.FaultCode, err)
+	_, err := s.GetStatus(context.Background(), &crh, "")
+	var faultErr *SoapFaultError
+	if !errors.As(err, &faultErr) {
+		t.Fatalf("GetStatus: expected a *SoapFaultError, got: %v", err)
+	}
+	if faultErr.FaultCode != code || faultErr.FaultString != "server failed" {
+		t.Errorf("unexpected fault error contents: %q, %q", faultErr.FaultCode, faultErr.FaultString)
+	}
+
+	ok, err := s.SubscriptionCancel(context.Background(), "handle-1", "", &crh)
+	if ok || !errors.As(err, &faultErr) {
+		t.Fatalf("SubscriptionCancel: expected false and a *SoapFaultError, got %t and %v", ok, err)
 	}
 }

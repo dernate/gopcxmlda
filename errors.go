@@ -7,7 +7,8 @@ import (
 
 // SoapFaultError represents a SOAP-level fault (<SOAP-ENV:Fault>) returned by the
 // server. Use errors.As to detect it in an error returned by a Server method. FaultCode
-// and FaultString come without the whitespace that may surround them in the response.
+// and FaultString come without the whitespace that may surround them in the response,
+// except for a faultcode of only whitespace, which is kept as sent.
 type SoapFaultError struct {
 	FaultCode   string
 	FaultString string
