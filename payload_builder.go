@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,32 @@ func marshalPayload(namespace string, body interface{}) (string, error) {
 	payload.WriteString(Footer)
 
 	return payload.String(), nil
+}
+
+// normalizeOptionKeys returns options with the XML whitespace around each key trimmed, and
+// without keys that are empty then. It is applied before any key is looked at, so that e.g.
+// " LocaleID" is the LocaleID option. Two keys that are equal after trimming are an error,
+// as they would name one attribute twice. The caller's map is never modified.
+func normalizeOptionKeys(options map[string]interface{}) (map[string]interface{}, error) {
+	keys := make([]string, 0, len(options))
+	for key := range options {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys) // for the same error every time
+	normalized := make(map[string]interface{}, len(options))
+	original := make(map[string]string, len(options))
+	for _, key := range keys {
+		name := strings.Trim(key, xmlWhitespace)
+		if name == "" {
+			continue
+		}
+		if other, ok := original[name]; ok {
+			return nil, fmt.Errorf("gopcxmlda: option keys %q and %q both name the attribute %q", other, key, name)
+		}
+		original[name] = key
+		normalized[name] = options[key]
+	}
+	return normalized, nil
 }
 
 // xmlOptions renders a <namespace:Options .../> element with an arbitrary, caller-

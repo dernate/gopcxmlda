@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -318,7 +320,7 @@ func TestOptionKeys(t *testing.T) {
 	}
 	for operation, call := range calls {
 		t.Run(operation, func(t *testing.T) {
-			for _, key := range []string{"", "a b", `a"b`, "a<b", `a="1" b`, "a>b", "a/b", "1a", "-a", "a\x00b", "a\xffb"} {
+			for _, key := range []string{"a b", `a"b`, "a<b", `a="1" b`, "a>b", "a/b", "1a", "-a", "a\x00b", "a\xffb"} {
 				request = nil
 				err := call(map[string]interface{}{key: "v"})
 				if err == nil || !strings.Contains(err.Error(), "option key") {
@@ -341,4 +343,126 @@ func TestOptionKeys(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOptionKeysWithSurroundingWhitespace pins down that XML whitespace around a key of the
+// options map isn't part of the name, and that a key with nothing else is left out.
+func TestOptionKeysWithSurroundingWhitespace(t *testing.T) {
+	var request []byte
+	s := answeringServer(t, &request)
+	s.LocaleID = "de-DE"
+	ctx := context.Background()
+	calls := map[string]func(options map[string]interface{}) error{
+		"Read": func(options map[string]interface{}) error {
+			crh, cih := "handle", []string(nil)
+			_, err := s.Read(ctx, []TItem{{ItemName: "A"}}, &crh, &cih, "", options)
+			return err
+		},
+		"Write": func(options map[string]interface{}) error {
+			crh, cih := "handle", []string(nil)
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: TValue{Value: 1}}}, &crh, &cih, "", options)
+			return err
+		},
+		"Subscribe": func(options map[string]interface{}) error {
+			crh, cih := "handle", []string(nil)
+			_, err := s.Subscribe(ctx, []TItem{{ItemName: "A"}}, &crh, &cih, "", false, 0, options)
+			return err
+		},
+		"SubscriptionPolledRefresh": func(options map[string]interface{}) error {
+			crh := "handle"
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub", 0, "", &crh, options, TServerTime{})
+			return err
+		},
+	}
+	// sent returns the attributes of the <Options> element of the request.
+	sent := func(t *testing.T) map[string]string {
+		t.Helper()
+		receivedTexts(t, request) // well-formed
+		d := xml.NewDecoder(bytes.NewReader(request))
+		for {
+			token, err := d.Token()
+			if err != nil {
+				t.Fatalf("no Options element (%v): %s", err, request)
+			}
+			if start, ok := token.(xml.StartElement); ok && start.Name.Local == "Options" {
+				attrs := map[string]string{}
+				for _, attr := range start.Attr {
+					if _, twice := attrs[attr.Name.Local]; twice {
+						t.Errorf("attribute %q twice: %s", attr.Name.Local, request)
+					}
+					attrs[attr.Name.Local] = attr.Value
+				}
+				return attrs
+			}
+		}
+	}
+	for operation, call := range calls {
+		t.Run(operation, func(t *testing.T) {
+			for _, key := range []string{"ReturnErrorText ", " ReturnErrorText", "ReturnErrorText\n", "\t\r\n ReturnErrorText \n"} {
+				request = nil
+				options := map[string]interface{}{key: true}
+				if err := call(options); err != nil {
+					t.Errorf("key %q: %v", key, err)
+					continue
+				}
+				want := map[string]string{"ReturnErrorText": "true", "ClientRequestHandle": "handle", "LocaleID": "de-DE"}
+				if got := sent(t); !reflect.DeepEqual(got, want) {
+					t.Errorf("key %q: expected %v, got %v", key, want, got)
+				}
+				if _, ok := options[key]; !ok || len(options) != 1 {
+					t.Errorf("key %q: the caller's map was changed: %v", key, options)
+				}
+			}
+			for _, key := range []string{"", " ", "\r\n\t"} {
+				request = nil
+				if err := call(map[string]interface{}{key: "v"}); err != nil {
+					t.Errorf("key %q: %v", key, err)
+					continue
+				}
+				want := map[string]string{"ClientRequestHandle": "handle", "LocaleID": "de-DE"}
+				if got := sent(t); !reflect.DeepEqual(got, want) {
+					t.Errorf("key %q: expected %v, got %v", key, want, got)
+				}
+			}
+			// The trimmed key takes precedence over Server.LocaleID like the plain one, and
+			// the ClientRequestHandle argument replaces it.
+			request = nil
+			if err := call(map[string]interface{}{" LocaleID ": "en-US", "ClientRequestHandle\n": "other"}); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"ClientRequestHandle": "handle", "LocaleID": "en-US"}
+			if got := sent(t); !reflect.DeepEqual(got, want) {
+				t.Errorf("expected %v, got %v", want, got)
+			}
+			for _, keys := range [][2]string{{"ReturnErrorText", "ReturnErrorText "}, {" LocaleID", "LocaleID "}} {
+				request = nil
+				err := call(map[string]interface{}{keys[0]: true, keys[1]: false})
+				for _, key := range keys {
+					if err == nil || !strings.Contains(err.Error(), strconv.Quote(key)) {
+						t.Errorf("expected an error naming %q, got %v", key, err)
+					}
+				}
+				if request != nil {
+					t.Errorf("keys %q: server contacted", keys)
+				}
+			}
+			// Other whitespace than XML's is not trimmed.
+			for _, key := range []string{"ReturnErrorText\u00a0", "\vReturnErrorText"} {
+				request = nil
+				if err := call(map[string]interface{}{key: true}); err == nil || request != nil {
+					t.Errorf("key %q: expected it to be refused, got %v", key, err)
+				}
+			}
+		})
+	}
+
+	t.Run("Read MaxAge", func(t *testing.T) {
+		request = nil
+		if err := calls["Read"](map[string]interface{}{" MaxAge\n": 500}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := sent(t)["MaxAge"]; ok || !bytes.Contains(request, []byte(`ItemList MaxAge="500"`)) {
+			t.Errorf("expected MaxAge on the item list: %s", request)
+		}
+	})
 }

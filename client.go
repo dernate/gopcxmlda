@@ -168,8 +168,9 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // Request options:
 //
 // The keys of the options map are sent verbatim as attributes of the request's <Options>
-// element (the exception is "MaxAge", see below); only their form is checked, see Server.
-// The attributes
+// element (the exception is "MaxAge", see below), apart from XML whitespace around a key,
+// which is trimmed; a key that is empty then is left out, and two keys that are equal then
+// are an error. Otherwise only their form is checked, see Server. The attributes
 // of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
@@ -220,6 +221,11 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *string, ClientItemHandles *[]string,
 	namespace string, options map[string]interface{}) (TRead, error) {
 	namespace, err := resolveRequestAndItemHandles(namespace, ClientRequestHandle, ClientItemHandles, len(items))
+	if err != nil {
+		logError(err, "Read")
+		return TRead{}, err
+	}
+	options, err = normalizeOptionKeys(options)
 	if err != nil {
 		logError(err, "Read")
 		return TRead{}, err
@@ -339,6 +345,11 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 		logError(err, "Write")
 		return TWrite{}, err
 	}
+	options, err = normalizeOptionKeys(options)
+	if err != nil {
+		logError(err, "Write")
+		return TWrite{}, err
+	}
 	payload, err := buildWritePayload(s, namespace, items, ClientRequestHandle, ClientItemHandles, options)
 	if err != nil {
 		logError(err, "Write")
@@ -399,6 +410,11 @@ func (s *Server) Subscribe(ctx context.Context, items []TItem, ClientRequestHand
 	namespace string, returnValuesOnReply bool, subscriptionPingRate uint,
 	options map[string]interface{}) (TSubscribe, error) {
 	namespace, err := resolveRequestAndItemHandles(namespace, ClientRequestHandle, ClientItemHandles, len(items))
+	if err != nil {
+		logError(err, "Subscribe")
+		return TSubscribe{}, err
+	}
+	options, err = normalizeOptionKeys(options)
 	if err != nil {
 		logError(err, "Subscribe")
 		return TSubscribe{}, err
@@ -493,6 +509,11 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 func (s *Server) SubscriptionPolledRefresh(ctx context.Context, serverSubHandle string, SubscriptionPingRate uint, namespace string,
 	ClientRequestHandle *string, options map[string]interface{}, ServerTime TServerTime) (TSubscriptionPolledRefresh, error) {
 	namespace, err := resolveRequestHandle(namespace, ClientRequestHandle)
+	if err != nil {
+		logError(err, "SubscriptionPolledRefresh")
+		return TSubscriptionPolledRefresh{}, err
+	}
+	options, err = normalizeOptionKeys(options)
 	if err != nil {
 		logError(err, "SubscriptionPolledRefresh")
 		return TSubscriptionPolledRefresh{}, err
