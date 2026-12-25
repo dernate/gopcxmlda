@@ -268,7 +268,7 @@ if subscribeResponse.Response.ServerSubHandle == "" {
 Each item's `DeadBand`, `RequestedSamplingRate` and `EnableBuffering` are always sent, so a
 `RequestedSamplingRate` left at 0 requests the fastest practical rate, not the server's
 default. If the server rejects all items, `ServerSubHandle` is empty, and `err` is `nil`
-unless the response has `<Errors>` (see [Errors](#errors)).
+unless the response has `<Errors>` with an error code (see [Errors](#errors)).
 
 `Subscribe` and `SubscriptionPolledRefresh` send `Server.LocaleID` in the request's
 `Options`, so that texts come in that language. A `"LocaleID"` key in the options map
@@ -340,13 +340,14 @@ A returned `TProperties.Name` carries whatever prefix the server chose
 (`ns1:accessRights` or `accessRights`), so compare the local name.
 
 ### Errors
-A SOAP fault is returned as `*SoapFaultError`. Currently, `*OpcResponseError` is returned
-whenever the response has an `<Errors>` element with an ID; the response is returned as
-well. That includes success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or
-`S_DATAQUEUEOVERFLOW`, with which the response is usable: `ItemResult.Failed()` tells error
-codes from success codes. Conversely, a `ResultID` on an item without an `<Errors>` element
-(e.g. with `ReturnErrorText` false, as `Browse` and `GetProperties` send unless it is set)
-produces no error, so check `ItemResults()` of the response.
+A SOAP fault is returned as `*SoapFaultError`. `*OpcResponseError` is returned whenever the
+response has an `<Errors>` element whose ID is an error code (`E_...`); the response is
+returned as well. Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or
+`S_DATAQUEUEOVERFLOW`, with which the response is usable, produce no error: look for them
+in `ItemResults()`. If the response has both, the error lists both, and
+`ItemResult.Failed()` tells them apart. Currently, a `ResultID` on an item without an
+`<Errors>` element (e.g. with `ReturnErrorText` false, as `Browse` and `GetProperties` send
+unless it is set) produces no error, so check `ItemResults()` of the response.
 
 A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fault with
 `E_NOSUBSCRIPTION`.
