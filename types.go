@@ -163,7 +163,7 @@ type TItem struct {
 // For values the server transmits in a substitute type (date/time as dateTime,
 // duration as string), TItem.ValueTypeQualifier names the intended type.
 type TValue struct {
-	Type      string `xml:"type,attr"` // Can be set manually to force a specific type
+	Type      string `xml:"type,attr"` // Can be set manually to force a specific type; if empty, Write infers it from Value
 	Value     interface{}
 	Namespace string
 }
