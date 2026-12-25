@@ -214,7 +214,9 @@ Without a `Value.Type`, `Write` infers the type from the Go type of `Value.Value
 one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array of
 `decimal` elements. A value returned by `Read` is written back in its own type if its
 `Type` is kept. Infinities and NaN can be written as `float` or `double`, but are an error
-for `decimal`, which has no such values. A `time.Time` is sent as `dateTime`, or with
+for `decimal`, which has no such values. A `decimal` is sent in fixed-point notation; a value
+that doesn't come out as a plain decimal number, like the string `"1e6"` or a `*big.Rat` of
+1/4, is an error too. A `time.Time` is sent as `dateTime`, or with
 `Type: "date"` or `Type: "time"` as only its date or time of day, each with its zone.
 
 `Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
