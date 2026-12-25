@@ -16,7 +16,11 @@ type SoapFaultError struct {
 	Detail      string
 }
 
+// Error renders the three fields, or says that they are all empty.
 func (e *SoapFaultError) Error() string {
+	if *e == (SoapFaultError{}) {
+		return "the server returned a SOAP fault without faultcode and faultstring"
+	}
 	return fmt.Sprintf("Faultcode: %s, Faultstring: %s, Detail: %s", e.FaultCode, e.FaultString, e.Detail)
 }
 

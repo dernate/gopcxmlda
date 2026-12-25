@@ -550,3 +550,31 @@ func TestFaultAfterAnotherElementIsAFault(t *testing.T) {
 		})
 	}
 }
+
+// TestFaultWithoutContentSaysSo checks the text of a fault that has neither faultcode nor
+// faultstring nor detail, such as a SOAP 1.2 fault, and that any other fault reads as
+// before.
+func TestFaultWithoutContentSaysSo(t *testing.T) {
+	const empty = "the server returned a SOAP fault without faultcode and faultstring"
+	for name, tc := range map[string]struct{ fault, want string }{
+		"empty element": {`<Fault/>`, empty},
+		"SOAP 1.2": {`<Fault><Code><Value>Sender</Value></Code><Reason><Text>server failed</Text></Reason></Fault>`,
+			empty},
+		"only faultcode":   {`<Fault><faultcode>E_FAIL</faultcode></Fault>`, "Faultcode: E_FAIL, Faultstring: , Detail: "},
+		"only faultstring": {`<Fault><faultstring>server failed</faultstring></Fault>`, "Faultcode: , Faultstring: server failed, Detail: "},
+		"only detail":      {`<Fault><detail>disk full</detail></Fault>`, "Faultcode: , Faultstring: , Detail: disk full"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bodyServer(t, tc.fault)
+			crh := ""
+			_, err := s.GetStatus(context.Background(), &crh, "")
+			var faultErr *SoapFaultError
+			if !errors.As(err, &faultErr) {
+				t.Fatalf("expected a *SoapFaultError, got: %v", err)
+			}
+			if got := faultErr.Error(); got != tc.want {
+				t.Errorf("expected %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
