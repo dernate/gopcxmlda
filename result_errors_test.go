@@ -211,3 +211,158 @@ func TestBrowsePropertyResults(t *testing.T) {
 		t.Fatalf("expected %+v, got %+v", want, got)
 	}
 }
+
+// bodyServer answers every request with body wrapped in a SOAP envelope.
+func bodyServer(t *testing.T, body string) *Server {
+	t.Helper()
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", DefaultContentType)
+		_, _ = w.Write([]byte(soapEnvelope(body)))
+	})
+	t.Cleanup(ts.Close)
+	return s
+}
+
+// TestWriteItemResults covers a Write in which one item is accepted, one is clamped and
+// one is rejected: the accepted item must not show up, and the clamped one must not
+// count as failed.
+func TestWriteItemResults(t *testing.T) {
+	s := bodyServer(t, `<WriteResponse><RItemList>`+
+		`<Items ItemName="Accepted" ClientItemHandle="w0"/>`+
+		`<Items ItemName="Clamped" ClientItemHandle="w1" ResultID="S_CLAMP"/>`+
+		`<Items ItemPath="Plant/" ItemName="ReadOnly" ClientItemHandle="w2" ResultID="ns1:E_READONLY"/>`+
+		`</RItemList>`+
+		`<Errors ID="ns2:E_READONLY"><Text>The item is not writable</Text></Errors>`+
+		`<Errors ID="S_CLAMP"><Text>The value was accepted but clamped</Text></Errors>`+
+		`</WriteResponse>`)
+	items := []TItem{
+		{ItemName: "Accepted", Value: TValue{Value: 1}},
+		{ItemName: "Clamped", Value: TValue{Value: 2}},
+		{ItemPath: "Plant/", ItemName: "ReadOnly", Value: TValue{Value: 3}},
+	}
+	crh, cih := "", []string(nil)
+	write, err := s.Write(context.Background(), items, &crh, &cih, "", nil)
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) {
+		t.Fatalf("expected an *OpcResponseError, got: %v", err)
+	}
+	want := []ItemResult{
+		{ItemName: "Clamped", ClientItemHandle: "w1", ResultID: "S_CLAMP", Text: "The value was accepted but clamped"},
+		{ItemName: "ReadOnly", ItemPath: "Plant/", ClientItemHandle: "w2", ResultID: "ns1:E_READONLY", Text: "The item is not writable"},
+	}
+	if got := write.ItemResults(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected %+v, got %+v", want, got)
+	}
+	if !reflect.DeepEqual(opcErr.Items, want) {
+		t.Errorf("expected the error to carry the same items, got %+v", opcErr.Items)
+	}
+	if want[0].Failed() || !want[1].Failed() {
+		t.Errorf("expected only the rejected item to count as failed: %+v", want)
+	}
+}
+
+// TestPolledRefreshItemResults covers an item that fails after the subscription was
+// established, next to one that still delivers values.
+func TestPolledRefreshItemResults(t *testing.T) {
+	s := bodyServer(t, `<SubscriptionPolledRefreshResponse><RItemList SubscriptionHandle="sub1">`+
+		`<Items ItemName="Plant/Power" ClientItemHandle="s0"><Value xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xsd:int">74</Value></Items>`+
+		`<Items ItemName="Plant/Removed" ClientItemHandle="s1" ResultID="E_UNKNOWNITEMNAME"/>`+
+		`</RItemList>`+
+		`<Errors ID="E_UNKNOWNITEMNAME"><Text>The item name is no longer available</Text></Errors>`+
+		`</SubscriptionPolledRefreshResponse>`)
+	crh := ""
+	refresh, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", 1000, "", &crh, nil, TServerTime{UseClientTime: true})
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) {
+		t.Fatalf("expected an *OpcResponseError, got: %v", err)
+	}
+	want := []ItemResult{{ItemName: "Plant/Removed", ClientItemHandle: "s1", ResultID: "E_UNKNOWNITEMNAME", Text: "The item name is no longer available"}}
+	if got := refresh.ItemResults(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected %+v, got %+v", want, got)
+	}
+	if !reflect.DeepEqual(opcErr.Items, want) {
+		t.Errorf("expected the error to carry the same items, got %+v", opcErr.Items)
+	}
+	// The value of the healthy item is still there.
+	if items := refresh.Response.ItemList.Items; len(items) != 2 || items[0].Value.Value != 74 {
+		t.Errorf("unexpected items: %+v", items)
+	}
+}
+
+// TestBrowseErrorNamesElementAndProperty checks that the error returned by Browse
+// attributes each ResultID to the right one of several elements.
+func TestBrowseErrorNamesElementAndProperty(t *testing.T) {
+	s := bodyServer(t, `<BrowseResponse>`+
+		`<Elements Name="Voltage" ItemName="Plant/Voltage" IsItem="true"><Properties Name="lowEU" ResultID="E_INVALIDPID"/></Elements>`+
+		`<Elements Name="Folder" ItemName="Plant/Folder" HasChildren="true"/>`+
+		`<Elements Name="Power" ItemPath="Plant/" ItemName="Power" IsItem="true"><Properties Name="value" ResultID="E_WRITEONLY"/></Elements>`+
+		`<Errors ID="E_INVALIDPID"><Text>Invalid property for item</Text></Errors>`+
+		`<Errors ID="E_WRITEONLY"><Text>The item is not readable</Text></Errors>`+
+		`</BrowseResponse>`)
+	crh := ""
+	browse, err := s.Browse(context.Background(), "Plant", &crh, "", TBrowseOptions{ReturnAllProperties: true})
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) {
+		t.Fatalf("expected an *OpcResponseError, got: %v", err)
+	}
+	want := []ItemResult{
+		{ItemName: "Plant/Voltage", Property: "lowEU", ResultID: "E_INVALIDPID", Text: "Invalid property for item"},
+		{ItemName: "Power", ItemPath: "Plant/", Property: "value", ResultID: "E_WRITEONLY", Text: "The item is not readable"},
+	}
+	if !reflect.DeepEqual(opcErr.Items, want) {
+		t.Fatalf("expected %+v, got %+v", want, opcErr.Items)
+	}
+	if len(browse.Response.Elements) != 3 {
+		t.Errorf("expected all 3 elements to be returned, got %+v", browse.Response.Elements)
+	}
+}
+
+// TestErrorsOfOperationsWithoutItems covers GetStatus and SubscriptionCancel, whose
+// responses have no items: an <Errors> element must still be reported, without items.
+func TestErrorsOfOperationsWithoutItems(t *testing.T) {
+	const errorsElement = `<Errors ID="E_FAIL"><Text>Something went wrong</Text></Errors>`
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		var opcErr *OpcResponseError
+		if !errors.As(err, &opcErr) {
+			t.Fatalf("expected an *OpcResponseError, got: %v", err)
+		}
+		if want := []OpcError{{ID: "E_FAIL", Text: "Something went wrong"}}; !reflect.DeepEqual(opcErr.Errors, want) {
+			t.Errorf("expected errors %+v, got %+v", want, opcErr.Errors)
+		}
+		if len(opcErr.Items) != 0 || strings.Contains(err.Error(), "items:") {
+			t.Errorf("expected no items, got %+v in: %v", opcErr.Items, err)
+		}
+	}
+	t.Run("GetStatus", func(t *testing.T) {
+		s := bodyServer(t, `<GetStatusResponse>`+errorsElement+`</GetStatusResponse>`)
+		crh := ""
+		_, err := s.GetStatus(context.Background(), &crh, "")
+		check(t, err)
+	})
+	t.Run("SubscriptionCancel", func(t *testing.T) {
+		s := bodyServer(t, `<SubscriptionCancelResponse>`+errorsElement+`</SubscriptionCancelResponse>`)
+		crh := ""
+		ok, err := s.SubscriptionCancel(context.Background(), "sub1", "", &crh)
+		if ok {
+			t.Error("expected the cancellation not to be reported as successful")
+		}
+		check(t, err)
+	})
+}
+
+// TestMalformedErrorsElementIsAnError checks that a broken <Errors> element fails the
+// whole call instead of being dropped, which would hide the server's error.
+func TestMalformedErrorsElementIsAnError(t *testing.T) {
+	s := bodyServer(t, `<ReadResponse><RItemList><Items ItemName="a" ResultID="E_FAIL"/></RItemList>`+
+		`<Errors ID="E_FAIL"><Text>unclosed</Errors></ReadResponse>`)
+	crh, cih := "", []string(nil)
+	read, err := s.Read(context.Background(), []TItem{{ItemName: "a"}}, &crh, &cih, "", nil)
+	var syntaxErr *xml.SyntaxError
+	if !errors.As(err, &syntaxErr) {
+		t.Fatalf("expected an *xml.SyntaxError, got: %v", err)
+	}
+	if !reflect.DeepEqual(read, TRead{}) {
+		t.Errorf("expected a zero result, got %+v", read)
+	}
+}
