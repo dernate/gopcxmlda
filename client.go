@@ -165,6 +165,9 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // - namespace (string): The namespace to use for the request.
 // - options (map[string]string): The options to use for the request.
 //
+// A RequestDeadline option may be passed as a time.Time; it is sent as an xsd:dateTime
+// in UTC.
+//
 // Data freshness (MaxAge):
 //
 // A server may answer a Read from its cache. MaxAge is the specified way to bound how

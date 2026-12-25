@@ -85,6 +85,9 @@ var ClientItemHandles []string
 readResponse, err := s.Read(context.Background(), items, ClientRequestHandle, ClientItemHandles, "ns1", options)
 ```
 
+A `RequestDeadline` option may be passed as a `time.Time`; it is sent as an
+`xsd:dateTime` in UTC.
+
 An item's `Value.Value` is `nil` if the server returned no value for it or a null value
 (`xsi:nil="true"`), e.g. for a write-only item. Check for `nil` before using a type
 assertion that panics. The same applies to the values returned by `Subscribe`,
