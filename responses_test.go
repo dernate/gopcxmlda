@@ -303,9 +303,12 @@ func TestResponseSubscribeAxisWithoutHandle(t *testing.T) {
 	items := []TItem{{ItemName: "Plant/Missing"}}
 	crh, cih := "", []string(nil)
 	sub, err := s.Subscribe(context.Background(), items, &crh, &cih, "", true, 2000, nil)
-	if err != nil {
-		t.Fatal(err)
+	// The response has no <Errors>: the item's ResultID alone is the error.
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) {
+		t.Fatalf("expected an *OpcResponseError for the rejected item, got: %v", err)
 	}
+	assertResultID(t, "response error", opcErr.Id, "E_INVALIDITEMPATH")
 	r := sub.Response
 	if r.ServerSubHandle != "" {
 		t.Errorf("expected no ServerSubHandle, got %q", r.ServerSubHandle)
@@ -398,8 +401,9 @@ func TestNilValuesKeepTheRestOfTheResponse(t *testing.T) {
 			`</RItemList></ReadResponse>`)
 		crh, cih := "", []string(nil)
 		r, err := s.Read(ctx, []TItem{{ItemName: "Plant/Power"}, {ItemName: "Plant/Command"}}, &crh, &cih, "", nil)
-		if err != nil {
-			t.Fatal(err)
+		var opcErr *OpcResponseError
+		if !errors.As(err, &opcErr) {
+			t.Fatalf("expected an *OpcResponseError for the write-only item, got: %v", err)
 		}
 		items := r.Response.ItemList.Items
 		if len(items) != 2 {

@@ -19,21 +19,23 @@ func (e *SoapFaultError) Error() string {
 	return fmt.Sprintf("Faultcode: %s, Faultstring: %s, Detail: %s", e.FaultCode, e.FaultString, e.Detail)
 }
 
-// OpcResponseError represents an OPC-XML-DA level error reported in a response's
-// <Errors> element (as opposed to a SOAP fault). Use errors.As to detect it in an
-// error returned by a Server method. The response itself is still returned alongside
-// it.
+// OpcResponseError represents an OPC-XML-DA level error (as opposed to a SOAP fault),
+// reported by the result codes of a response. Use errors.As to detect it in an error
+// returned by a Server method. The response itself is still returned alongside it.
 //
-// It is returned whenever the response has an <Errors> element whose ID is an error
-// code. Success codes such as S_CLAMP, S_UNSUPPORTEDRATE or S_DATAQUEUEOVERFLOW, with
+// It is returned if and only if the response has at least one error code, either as the
+// ResultID of an item, property list or property or as the ID of an <Errors> element.
+// It therefore doesn't depend on ReturnErrorText, without which a server sends no
+// <Errors>, and one failed item among many is enough: the others are still valid.
+// Success codes such as S_CLAMP, S_UNSUPPORTEDRATE or S_DATAQUEUEOVERFLOW, with
 // which the response is usable, are no error on their own; the response's ItemResults
 // lists them. If there is an error code as well, Errors and Items hold both kinds;
-// ItemResult.Failed tells them apart. Currently, ResultIDs on items or properties without
-// an <Errors> element (e.g. with ReturnErrorText false, as Browse and GetProperties send
-// unless it is set) produce no error, so check the response's ItemResults.
+// ItemResult.Failed tells them apart.
 type OpcResponseError struct {
-	Id   string   // ID of the first <Errors> element with an error code
-	Text []string // texts of all <Errors> elements, in order
+	// Id is the ID of the first <Errors> element with an error code or, if there is no
+	// such element, the ResultID of the first failed item.
+	Id   string
+	Text []string // texts of all <Errors> elements, in order; empty without <Errors>
 	Type string   // xsi:type of the first <Errors> element
 
 	// Errors holds every <Errors> element with its own ID and text.

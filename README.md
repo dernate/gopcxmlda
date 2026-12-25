@@ -257,18 +257,19 @@ var clientRequestHandle string
 var clientItemHandles []string
 subscriptionPingRate := uint(5000) // milliseconds
 subscribeResponse, err := s.Subscribe(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", true, subscriptionPingRate, options)
-if err != nil {
-    log.Fatal(err)
-}
 if subscribeResponse.Response.ServerSubHandle == "" {
-    log.Fatal("no subscription was created: ", subscribeResponse.ItemResults())
+    log.Fatal("no subscription was created: ", err)
+}
+if err != nil {
+    log.Print(err) // some items were rejected, but the subscription exists
 }
 ```
 
 Each item's `DeadBand`, `RequestedSamplingRate` and `EnableBuffering` are always sent, so a
 `RequestedSamplingRate` left at 0 requests the fastest practical rate, not the server's
-default. If the server rejects all items, `ServerSubHandle` is empty, and `err` is `nil`
-unless the response has `<Errors>` with an error code (see [Errors](#errors)).
+default. If the server rejects an item, `err` is an `*OpcResponseError` (see
+[Errors](#errors)). `ServerSubHandle` is empty if it rejected all items; otherwise the
+subscription exists despite the error and has to be canceled when it isn't used.
 
 `Subscribe` and `SubscriptionPolledRefresh` send `Server.LocaleID` in the request's
 `Options`, so that texts come in that language. A `"LocaleID"` key in the options map
@@ -340,14 +341,18 @@ A returned `TProperties.Name` carries whatever prefix the server chose
 (`ns1:accessRights` or `accessRights`), so compare the local name.
 
 ### Errors
-A SOAP fault is returned as `*SoapFaultError`. `*OpcResponseError` is returned whenever the
-response has an `<Errors>` element whose ID is an error code (`E_...`); the response is
-returned as well. Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or
-`S_DATAQUEUEOVERFLOW`, with which the response is usable, produce no error: look for them
-in `ItemResults()`. If the response has both, the error lists both, and
-`ItemResult.Failed()` tells them apart. Currently, a `ResultID` on an item without an
-`<Errors>` element (e.g. with `ReturnErrorText` false, as `Browse` and `GetProperties` send
-unless it is set) produces no error, so check `ItemResults()` of the response.
+A SOAP fault is returned as `*SoapFaultError`. `*OpcResponseError` is returned if and
+only if the response has at least one error code (`E_...`), as the `ResultID` of an item or
+property or in an `<Errors>` element; the response is returned as well, with the values of
+the items that did not fail. `<Errors>` only adds texts: without `ReturnErrorText` (off by
+default in `Browse` and `GetProperties`) the error has no `Text`, but its `Items` still name
+what failed. A single property that an element doesn't have (`E_INVALIDPID`) is enough to
+make `Browse` or `GetProperties` return this error, so use `errors.As` to tell it from a
+failed call.
+
+Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or `S_DATAQUEUEOVERFLOW`, with which
+the response is usable, produce no error: look for them in `ItemResults()`. If the response
+has both, the error lists both, and `ItemResult.Failed()` tells them apart.
 
 A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fault with
 `E_NOSUBSCRIPTION`.
