@@ -330,6 +330,12 @@ func writeTypeQName(namespace, typ string) string {
 	return "xsd:" + typ
 }
 
+// integerTypes are the integer types of XML Schema that OPC XML-DA uses.
+var integerTypes = map[string]bool{
+	"byte": true, "short": true, "int": true, "long": true,
+	"unsignedByte": true, "unsignedShort": true, "unsignedInt": true, "unsignedLong": true,
+}
+
 // decimalLiteral matches what formatXsdScalar sends as an xsd:decimal: an optional sign,
 // digits and an optional fraction.
 var decimalLiteral = regexp.MustCompile(`^[+-]?[0-9]+(\.[0-9]+)?$`)
@@ -365,24 +371,29 @@ func formatXsdText(typ string, value interface{}) (string, error) {
 	case []byte:
 		return base64.StdEncoding.EncodeToString(v), nil
 	case *big.Float:
-		if typ == "decimal" {
+		if typ == "decimal" || integerTypes[typ] && v.IsInt() {
 			return v.Text('f', -1), nil
 		}
 	}
-	// Named float types are written like float32 and float64.
-	switch rv := reflect.ValueOf(value); {
-	case typ != "decimal" && typ != "float" && typ != "double":
-	case rv.Kind() == reflect.Float32:
-		return formatXsdFloat(typ, rv.Float(), 32)
-	case rv.Kind() == reflect.Float64:
-		return formatXsdFloat(typ, rv.Float(), 64)
+	// Named float types are written like float32 and float64. Forced to an integer type,
+	// only their whole numbers are; anything else stays in the type's own text form.
+	if rv := reflect.ValueOf(value); rv.Kind() == reflect.Float32 || rv.Kind() == reflect.Float64 {
+		bitSize := rv.Type().Bits()
+		if typ == "decimal" || typ == "float" || typ == "double" || integerTypes[typ] && isWhole(rv.Float()) {
+			return formatXsdFloat(typ, rv.Float(), bitSize)
+		}
 	}
 	return fmt.Sprintf("%v", value), nil
 }
 
+func isWhole(f float64) bool {
+	return !math.IsInf(f, 0) && f == math.Trunc(f)
+}
+
 // formatXsdFloat renders f with the fewest digits that read back as the same value.
 // xsd:decimal is a fixed-point type: unlike xsd:float and xsd:double, it has neither
-// an exponent nor INF and NaN, which are therefore an error.
+// an exponent nor INF and NaN, which are therefore an error. A whole number forced to an
+// integer type is written without an exponent too.
 func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
 	if typ == "decimal" {
 		if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -397,6 +408,8 @@ func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
 		return "INF", nil
 	case math.IsInf(f, -1):
 		return "-INF", nil
+	case integerTypes[typ] && isWhole(f):
+		return strconv.FormatFloat(f, 'f', -1, bitSize), nil
 	default:
 		return strconv.FormatFloat(f, 'g', -1, bitSize), nil
 	}
