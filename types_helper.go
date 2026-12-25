@@ -573,7 +573,8 @@ func (st *TStatus) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 
 // UnmarshalXML decodes a TItem, reading its Timestamp attribute as an xsd:dateTime
 // (see xsdDateTime) instead of as strict RFC 3339, and its Value depending on its ResultID
-// (see resultValue). All other fields decode as declared on TItem. An error names the item, so that it can be found in a large response.
+// (see resultValue). All other fields decode as declared on TItem. An error names the item,
+// so that it can be found in a large response.
 func (i *TItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type plainItem TItem // same fields, without this method - avoids infinite recursion
 	aux := struct {
