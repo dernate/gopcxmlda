@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"math"
+	"math/big"
 	"reflect"
 	"strconv"
 	"strings"
@@ -565,7 +567,14 @@ func valueIsArrayOrSlice(value interface{}) bool {
 // an unsupported Go type, since building a Write payload from it would otherwise fail deep
 // inside XML marshalling with a much less useful error. A nil Value.Value is an error
 // even if Value.Type is set: a Write always has to supply a value, and there is none. So is
-// a value that can't be rendered as the set Value.Type at all, see checkValueKind.
+// a value that can't be rendered as the set Value.Type at all, see checkValueKind, and a
+// number that is out of range for int or unsignedInt.
+//
+// The inferred types of Go integers are: int8 byte, uint8 unsignedByte, int16 short,
+// uint16 unsignedShort, int and int32 int, uint and uint32 unsignedInt, int64 long, uint64
+// unsignedLong; a slice gets the matching ArrayOf* type, except []uint8, which is
+// base64Binary. int and unsignedInt are 32-bit, so an int or uint that needs more is an
+// error: pass it as int64 or uint64.
 func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 	items = append([]TItem(nil), items...)
 	for i := range items {
@@ -585,17 +594,73 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 }
 
 // checkValueKind returns an error if value can't be rendered as typ at all, such as a
-// pointer or a slice as an int, or a single value as an array. It deliberately doesn't
-// check whether the Go type matches typ any further: setting Value.Type is how callers
-// force a type, e.g. to send an int as double.
+// pointer or a slice as an int, or a single value as an array, or if a number in it is out
+// of range for int or unsignedInt. It deliberately doesn't check whether the Go type
+// matches typ any further: setting Value.Type is how callers force a type, e.g. to send an
+// int as double.
 func checkValueKind(typ string, value interface{}) error {
 	if !strings.HasPrefix(typ, "ArrayOf") {
-		return checkScalarKind(typ, value)
+		if err := checkScalarKind(typ, value); err != nil {
+			return err
+		}
+		return check32BitRange(typ, value)
 	}
 	if !valueIsArrayOrSlice(value) {
 		return fmt.Errorf("a value of type %T can't be written as %s, which takes a slice", value, typ)
 	}
+	rv := reflect.ValueOf(value)
+	for i := 0; i < rv.Len(); i++ {
+		elem := rv.Index(i).Interface()
+		// The element's type as xmlWriteValue determines it.
+		elemType, declared := arrayElementTypes[typ]
+		if !declared {
+			if _, nested := elem.([]interface{}); nested {
+				elemType = "ArrayOfAnyType"
+			} else {
+				var err error
+				if elemType, err = getOpcXmlDaType(elem); err != nil {
+					continue // reported when the element is marshalled
+				}
+			}
+		}
+		var err error
+		if strings.HasPrefix(elemType, "ArrayOf") {
+			err = checkValueKind(elemType, elem)
+		} else {
+			err = check32BitRange(elemType, elem)
+		}
+		if err != nil {
+			return fmt.Errorf("element %d: %w", i, err)
+		}
+	}
 	return nil
+}
+
+// check32BitRange returns an error if typ is int or unsignedInt and value would be written
+// as an integer outside of its range. A string is the caller's own text and isn't checked.
+func check32BitRange(typ string, value interface{}) error {
+	var lowest, highest int64
+	switch typ {
+	case "int":
+		lowest, highest = math.MinInt32, math.MaxInt32
+	case "unsignedInt":
+		lowest, highest = 0, math.MaxUint32
+	default:
+		return nil
+	}
+	if reflect.ValueOf(value).Kind() == reflect.String {
+		return nil
+	}
+	text, err := formatXsdScalar(typ, value)
+	if err != nil {
+		return nil // reported when the value is marshalled
+	}
+	number, ok := new(big.Int).SetString(text, 10)
+	if !ok || number.Cmp(big.NewInt(lowest)) >= 0 && number.Cmp(big.NewInt(highest)) <= 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is out of range for %s (%d to %d); pass it as int64 or uint64, which are sent "+
+		"as long and unsignedLong, without setting Value.Type to %[2]s", text, typ, lowest, highest)
 }
 
 // checkScalarKind is checkValueKind for a single value, i.e. for a typ other than ArrayOf*
