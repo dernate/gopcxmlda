@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -577,4 +578,63 @@ func TestFaultWithoutContentSaysSo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUndecodableValueNamesItsItem checks that the error for a response with one broken
+// item says which item it is, and still wraps the cause. The response stays discarded.
+func TestUndecodableValueNamesItsItem(t *testing.T) {
+	const names = `ItemName="Plant/Second" ClientItemHandle="h1"`
+	for name, tc := range map[string]struct{ attrs, value, item, cause string }{
+		"empty value": {names, `<Value xsi:type="xsd:double"/>`, `item "Plant/Second"`, "gopcxmlda: empty double value"},
+		"unknown type": {names, `<Value xsi:type="xsd:gYear">2026</Value>`, `item "Plant/Second"`,
+			"unknown type: gYear"},
+		"invalid dateTime": {names, `<Value xsi:type="xsd:dateTime">yesterday</Value>`, `item "Plant/Second"`,
+			`"yesterday" is not a valid xsd:dateTime`},
+		"with ItemPath": {names + ` ItemPath="Line1/"`, `<Value xsi:type="xsd:int"/>`,
+			`item "Plant/Second" (ItemPath "Line1/")`, "empty int value"},
+		"handle only": {`ClientItemHandle="h1"`, `<Value xsi:type="xsd:int"/>`, `item with ClientItemHandle "h1"`,
+			"empty int value"},
+		"neither": {``, `<Value xsi:type="xsd:int"/>`, "item with neither ItemName nor ClientItemHandle",
+			"empty int value"},
+		"broken attribute before the name": {`Timestamp="never" ` + names, ``, `item "Plant/Second"`,
+			`"never" is not a valid xsd:dateTime`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bodyServer(t, `<ReadResponse xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><RItemList>`+
+				`<Items ItemName="Plant/First" ClientItemHandle="h0"><Value xsi:type="xsd:int">1</Value></Items>`+
+				`<Items `+tc.attrs+`>`+tc.value+`</Items>`+
+				`<Items ItemName="Plant/Third" ClientItemHandle="h2"><Value xsi:type="xsd:int">3</Value></Items>`+
+				`</RItemList></ReadResponse>`)
+			crh, cih := "", []string(nil)
+			read, err := s.Read(context.Background(), []TItem{{ItemName: "a"}, {ItemName: "b"}, {ItemName: "c"}},
+				&crh, &cih, "", nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, part := range []string{tc.item + ": ", tc.cause} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("expected %q in the error: %v", part, err)
+				}
+			}
+			for _, other := range []string{"Plant/First", "Plant/Third"} {
+				if strings.Contains(err.Error(), other) {
+					t.Errorf("expected only the broken item to be named: %v", err)
+				}
+			}
+			if !reflect.DeepEqual(read, TRead{}) {
+				t.Errorf("expected a zero result, got %+v", read)
+			}
+		})
+	}
+
+	t.Run("cause stays matchable", func(t *testing.T) {
+		s := bodyServer(t, `<ReadResponse xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><RItemList>`+
+			`<Items ItemName="Plant/Power"><Value xsi:type="xsd:short">40000</Value></Items></RItemList></ReadResponse>`)
+		crh, cih := "", []string(nil)
+		_, err := s.Read(context.Background(), []TItem{{ItemName: "Plant/Power"}}, &crh, &cih, "", nil)
+		var numErr *strconv.NumError
+		if !errors.As(err, &numErr) || !errors.Is(err, strconv.ErrRange) {
+			t.Errorf("expected a range error from strconv to be wrapped, got: %v", err)
+		}
+	})
 }

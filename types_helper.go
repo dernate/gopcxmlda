@@ -498,7 +498,7 @@ func (st *TStatus) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 
 // UnmarshalXML decodes a TItem, reading its Timestamp attribute as an xsd:dateTime
 // (see xsdDateTime) instead of as strict RFC 3339. All other fields decode as declared
-// on TItem.
+// on TItem. An error names the item, so that it can be found in a large response.
 func (i *TItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type plainItem TItem // same fields, without this method - avoids infinite recursion
 	aux := struct {
@@ -506,10 +506,28 @@ func (i *TItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 		Timestamp xsdDateTime `xml:"Timestamp,attr"` // shadows plainItem.Timestamp
 	}{plainItem: (*plainItem)(i)}
 	if err := d.DecodeElement(&aux, &start); err != nil {
-		return err
+		return fmt.Errorf("gopcxmlda: %s: %w", describeItem(start.Attr), err)
 	}
 	i.Timestamp = time.Time(aux.Timestamp)
 	return nil
+}
+
+// describeItem names the item with the attributes attrs for an error message. It reads the
+// attributes itself, as decoding may have failed before it got to the name.
+func describeItem(attrs []xml.Attr) string {
+	values := map[string]string{}
+	for _, attr := range attrs {
+		values[attr.Name.Local] = attr.Value
+	}
+	switch name, path, handle := values["ItemName"], values["ItemPath"], values["ClientItemHandle"]; {
+	case name != "" && path != "":
+		return fmt.Sprintf("item %q (ItemPath %q)", name, path)
+	case name != "":
+		return fmt.Sprintf("item %q", name)
+	case handle != "":
+		return fmt.Sprintf("item with ClientItemHandle %q", handle)
+	}
+	return "item with neither ItemName nor ClientItemHandle"
 }
 
 // UnmarshalXML decodes a TBaseResult, reading ReplyTime and RcvTime as xsd:dateTime
