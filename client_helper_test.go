@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func newTestServer(t *testing.T, handler http.HandlerFunc) (*Server, *httptest.Server) {
+func newTestServer(t testing.TB, handler http.HandlerFunc) (*Server, *httptest.Server) {
 	t.Helper()
 	ts := httptest.NewServer(handler)
 	u, err := url.Parse(ts.URL)
