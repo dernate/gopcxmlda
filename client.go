@@ -249,7 +249,7 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items ([]TItem): The items to write to the server. Value.Value must not be nil, even if Value.Type is set. An empty Value.Type is inferred; the items are not modified.
+// - items ([]TItem): The items to write to the server. Value.Value must not be nil, even if Value.Type is set, and must be a slice if Value.Type is an ArrayOf* type. An empty Value.Type is inferred; the items are not modified.
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
