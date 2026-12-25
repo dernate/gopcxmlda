@@ -56,15 +56,14 @@ type TGetStatusResponse struct {
 
 type TStatus struct {
 	ProductVersion string `xml:"ProductVersion,attr"`
-	// StartTime is intentionally a string rather than time.Time: unlike the
-	// ReplyTime/ReceiveTime/Timestamp attributes (which this library controls end
-	// to end), StartTime's exact dateTime format is entirely up to the server
-	// implementation and is not guaranteed to be strict RFC3339. Forcing time.Time
-	// here would silently turn a parseable value into a zero time.Time on any
-	// server whose format doesn't match. Parse it yourself if you need a time.Time.
-	StartTime                  string `xml:"StartTime,attr"`
-	StatusInfo                 string `xml:"StatusInfo"`
-	VendorInfo                 string `xml:"VendorInfo"`
+	// StartTime is deliberately a string, as sent: its exact dateTime format is up to
+	// the server and is not guaranteed to be strict RFC 3339. Parse it yourself if you
+	// need a time.Time.
+	StartTime  string `xml:"StartTime,attr"`
+	StatusInfo string `xml:"StatusInfo"`
+	VendorInfo string `xml:"VendorInfo"`
+	// SupportedLocaleIDs and SupportedInterfaceVersions may occur several times in a
+	// response; each field holds only the last one.
 	SupportedLocaleIDs         string `xml:"SupportedLocaleIDs"`
 	SupportedInterfaceVersions string `xml:"SupportedInterfaceVersions"`
 }
@@ -91,6 +90,8 @@ type TItemList struct {
 //
 //   - Read/Write requests use ItemName, ItemPath and Value (Value.Value/Value.Type on
 //     Write; on Read only ItemName/ItemPath need to be set).
+//   - Write sends nothing else of a TItem: Quality, Timestamp and ValueTypeQualifier
+//     are not sent, and the ClientItemHandle comes from Write's ClientItemHandles.
 //   - Read requests additionally use MaxAge, which has no effect outside of Read.
 //   - Subscribe requests additionally use RequestedSamplingRate, EnableBuffering and
 //     DeadBand, which have no effect outside of Subscribe.
@@ -114,7 +115,7 @@ type TItem struct {
 
 	// Request-only fields, used solely by Subscribe(); ignored by Read()/Write() and
 	// never populated on a response.
-	RequestedSamplingRate uint
+	RequestedSamplingRate uint // in milliseconds; 0 is the fastest practical rate, see Subscribe
 	EnableBuffering       bool
 	DeadBand              float64
 
@@ -160,6 +161,8 @@ type TItem struct {
 // subscribed item that has no value yet. Type and Namespace are then only set if the
 // server named a type along with xsi:nil. Null elements of an ArrayOfAnyType are nil too.
 //
+// A QName value is kept as sent, including its prefix, which the server chooses.
+//
 // For values the server transmits in a substitute type (date/time as dateTime,
 // duration as string), TItem.ValueTypeQualifier names the intended type.
 type TValue struct {
@@ -168,7 +171,10 @@ type TValue struct {
 	Namespace string
 }
 
-// TQuality represents the structure for the quality of an item.
+// TQuality represents the structure for the quality of an item. The fields hold the
+// attributes as sent; the schema defaults are not filled in. An empty QualityField,
+// LimitField or VendorField therefore means "good", "none" or 0: a server need not send
+// anything for a good quality.
 type TQuality struct {
 	VendorField  string `xml:"VendorField,attr"`
 	LimitField   string `xml:"LimitField,attr"`
@@ -177,8 +183,12 @@ type TQuality struct {
 
 // TBrowseOptions represents the structure for the browse options.
 type TBrowseOptions struct {
-	ItemName             string
-	ClientRequestHandle  string
+	// ItemName of the element to start at; see Browse. Empty, together with an empty
+	// itemPath, for the top level.
+	ItemName string
+	// ClientRequestHandle is ignored: Browse sends its ClientRequestHandle parameter.
+	ClientRequestHandle string
+	// ContinuationPoint of the previous response, to continue a truncated browse.
 	ContinuationPoint    string
 	MaxElementsReturned  int
 	BrowseFilter         string
@@ -196,6 +206,8 @@ type TBrowse struct {
 }
 
 type TBrowseResponse struct {
+	// MoreElements is the attribute text as sent, e.g. "true". It is empty if the server
+	// omits the attribute, which by the schema's default means false.
 	MoreElements      string           `xml:"MoreElements,attr"`
 	ContinuationPoint string           `xml:"ContinuationPoint,attr"`
 	Result            TBaseResult      `xml:"BrowseResult"`
@@ -238,6 +250,9 @@ type TSubscribeResponse struct {
 	Errors          OpcErrors   `xml:"Errors"`
 }
 
+// TItemListS is the item list of a Subscribe response. A RevisedSamplingRate of 0, here
+// or on a TSubscribeItemValue, can also mean that the server did not send the attribute.
+// Rates are in milliseconds.
 type TItemListS struct {
 	RevisedSamplingRate int                   `xml:"RevisedSamplingRate,attr"`
 	Items               []TSubscribeItemValue `xml:"Items"`
@@ -305,9 +320,12 @@ type TProperties struct {
 	Description string `xml:"Description,attr"`
 	ItemName    string `xml:"ItemName,attr"`
 	ItemPath    string `xml:"ItemPath,attr"`
-	Name        string `xml:"Name,attr"`
-	Type        string `xml:"type,attr"`
-	Value       TValue `xml:"Value"`
+	// Name is a QName as sent. The server chooses the prefix, and servers differ
+	// ("ns1:accessRights" or "accessRights"), so compare the local name, e.g. with
+	// SameResultID, which compares the local names of any two QNames.
+	Name  string `xml:"Name,attr"`
+	Type  string `xml:"type,attr"`
+	Value TValue `xml:"Value"`
 	// ResultId is set when the server couldn't return this particular property, e.g.
 	// E_INVALIDPID for an optional property the item doesn't have. See ItemResults on
 	// TGetProperties and TBrowse.
@@ -327,6 +345,14 @@ type OpcErrors struct {
 	Entries []OpcError `xml:"-"`
 }
 
+// TServerTime is the time SubscriptionPolledRefresh adds its hold offset to, in order to
+// form the absolute HoldTime the server compares with its own clock.
+//
+// Set ServerTime to the server's time, normally Result.ReplyTime of the previous
+// Subscribe or SubscriptionPolledRefresh response. With UseClientTime the client's clock
+// is used instead and ServerTime is ignored, which needs the two clocks to agree. The
+// zero TServerTime{} yields a HoldTime in the year 1: long past, so the server does not
+// hold the request back and only the WaitTime applies.
 type TServerTime struct {
 	ServerTime    time.Time
 	UseClientTime bool

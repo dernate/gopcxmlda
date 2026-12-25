@@ -22,6 +22,13 @@ func (e *SoapFaultError) Error() string {
 // <Errors> element (as opposed to a SOAP fault). Use errors.As to detect it in an
 // error returned by a Server method. The response itself is still returned alongside
 // it.
+//
+// Currently it is returned whenever the response has an <Errors> element with an ID.
+// That includes success codes such as S_CLAMP, S_UNSUPPORTEDRATE or
+// S_DATAQUEUEOVERFLOW, with which the response is usable; ItemResult.Failed tells
+// error codes from success codes. Conversely, ResultIDs on items or properties without
+// an <Errors> element (e.g. with ReturnErrorText false, as Browse and GetProperties send
+// unless it is set) produce no error, so check the response's ItemResults.
 type OpcResponseError struct {
 	Id   string   // ID of the first <Errors> element
 	Text []string // texts of all <Errors> elements, in order
@@ -69,7 +76,9 @@ func (e *OpcResponseError) Error() string {
 
 // InvalidServerSubHandlesError is returned by SubscriptionPolledRefresh when the
 // server reports one or more subscription handles it no longer recognizes. Use
-// errors.As to detect it in an error returned by SubscriptionPolledRefresh.
+// errors.As to detect it in an error returned by SubscriptionPolledRefresh. The
+// subscription of such a handle is gone; a SoapFaultError whose FaultCode is
+// E_NOSUBSCRIPTION (compare with SameResultID) means the same.
 type InvalidServerSubHandlesError struct {
 	Handles []string
 }
