@@ -1,8 +1,11 @@
 package gopcxmlda
 
 import (
+	"context"
 	"encoding/xml"
+	"io"
 	"math"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -12,6 +15,23 @@ import (
 func testServer() *Server {
 	u, _ := url.Parse("http://example.invalid/opcxmlda")
 	return &Server{Url: u, LocaleID: "en-US"}
+}
+
+// writeRequestBody calls the public Write with items and returns the request body the
+// server received.
+func writeRequestBody(t *testing.T, items []TItem) string {
+	t.Helper()
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope(`<WriteResponse/>`)))
+	})
+	defer ts.Close()
+	crh, cih := "", []string(nil)
+	if _, err := s.Write(context.Background(), items, &crh, &cih, "ns1", nil); err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }
 
 func TestBuildGetStatusPayloadEscapesAttributes(t *testing.T) {
@@ -118,6 +138,22 @@ func TestBuildWritePayloadNilValueReturnsErrorNotPanic(t *testing.T) {
 	items := []TItem{{ItemName: "Item1"}} // Value.Value left nil
 	if _, err := buildWritePayload(testServer(), "ns1", items, &crh, &handles, map[string]interface{}{}); err == nil {
 		t.Fatal("expected an error for an item with an unset Value.Value")
+	}
+}
+
+// TestWriteSendsItemPath pins down that Write addresses an item by its ItemPath as well:
+// without it, the ItemName alone could name a different item. An empty ItemPath is
+// omitted, as in Read.
+func TestWriteSendsItemPath(t *testing.T) {
+	body := writeRequestBody(t, []TItem{
+		{ItemName: "Setpoint", ItemPath: "Plant<1>/", Value: TValue{Value: 1}},
+		{ItemName: "Plant/Mode", Value: TValue{Value: 2}},
+	})
+	if !strings.Contains(body, `<ns1:Items ItemName="Setpoint" ItemPath="Plant&lt;1&gt;/" `) {
+		t.Errorf("expected the first item's ItemPath to be sent, got: %s", body)
+	}
+	if strings.Count(body, "ItemPath=") != 1 {
+		t.Errorf("expected the second item's empty ItemPath to be omitted, got: %s", body)
 	}
 }
 

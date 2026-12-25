@@ -132,6 +132,9 @@ var ClientItemHandles []string
 writeResponse, err := s.Write(context.Background(), items, ClientRequestHandle, ClientItemHandles, "ns1", options)
 ```
 
+If the server addresses items by path and name, set `ItemPath` as well; like `Read`,
+`Write` sends it along with `ItemName`.
+
 ### Subscribe
 ```go
 items := []TItem{
