@@ -502,7 +502,7 @@ func buildSubscribePayload(namespace string, items []TItem, ClientRequestHandle 
 		Options:              newXmlOptions(namespace, "Options", mergedOpts),
 		ItemList: xmlSubscribeItemList{
 			XMLName:  xml.Name{Local: namespace + ":ItemList"},
-			Type:     "SubscribeRequestItemList",
+			Type:     namespace + ":SubscribeRequestItemList",
 			ItemPath: "",
 			Items:    subscribeItems,
 		},
