@@ -53,6 +53,25 @@ s := gopcxmlda.Server{
 }
 ```
 
+### Redirects
+Redirects are not followed: if the server answers with one, the call returns an error that
+names the target, so that you can set `Url` to it (e.g. from `http` to `https`). If you set
+`Server.Client` yourself, it is used as it is. The default of `net/http` follows redirects;
+set `CheckRedirect` to prevent that:
+
+```go
+s := gopcxmlda.Server{
+    Url:      _url,
+    LocaleID: "en-US",
+    Client: &http.Client{
+        Timeout: 10 * time.Second,
+        CheckRedirect: func(*http.Request, []*http.Request) error {
+            return http.ErrUseLastResponse
+        },
+    },
+}
+```
+
 ### GetStatus
 ```go
 var ClientRequestHandle string

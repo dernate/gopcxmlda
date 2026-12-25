@@ -19,6 +19,12 @@ type Server struct {
 	Timeout  time.Duration // Timeout duration for the connection
 	Client   *http.Client  // HTTP client used for requests. Created lazily (using Timeout) if nil, and then reused.
 
+	// The Client created if Client is nil follows no redirect: a redirect response is
+	// returned as an error naming its target. A Client set by the caller is used as it
+	// is, so the caller is then responsible for its redirect policy (CheckRedirect).
+	// net/http's default follows redirects, and on 307 and 308 sends the whole request -
+	// including the values of a Write - to the address the response names.
+
 	// ContentType overrides the HTTP Content-Type header of every request. Leave it
 	// empty to send DefaultContentType (text/xml; charset=utf-8), which is what OPC
 	// XML-DA's SOAP 1.1 binding requires and what virtually every server accepts. Set
