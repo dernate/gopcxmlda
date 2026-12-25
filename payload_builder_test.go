@@ -1,6 +1,7 @@
 package gopcxmlda
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
@@ -1232,6 +1233,169 @@ func TestWriteSendsIntegersAtTheLimitsOfTheirType(t *testing.T) {
 	for _, tc := range cases {
 		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
 			t.Errorf("%T(%v) as %q: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, got)
+		}
+	}
+}
+
+// TestWriteWholeFloatAsIntegerIsExact pins down that a whole float sent as an integer type is
+// written with all the digits of its value, not as the shortest text that reads back as the
+// same float, and that the range check judges that exact number.
+func TestWriteWholeFloatAsIntegerIsExact(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope(`<WriteResponse/>`)))
+	})
+	defer ts.Close()
+	write := func(value TValue) error {
+		body = nil
+		crh, cih := "", []string(nil)
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Plant/Counter", Value: value}}, &crh, &cih, "ns1", nil)
+		return err
+	}
+	arrayTypes := map[string]string{}
+	for arrayType, elemType := range arrayElementTypes {
+		arrayTypes[elemType] = arrayType
+	}
+	// slice returns a slice of value's own float type.
+	slice := func(value interface{}) interface{} {
+		if f, ok := value.(float32); ok {
+			return []float32{0, f}
+		}
+		return []float64{0, value.(float64)}
+	}
+	cases := []struct {
+		typ   string
+		value interface{}
+		want  string // empty if the value is out of range
+		exact string // the number an error names
+	}{}
+	add := func(typ string, value interface{}, inRange bool, text string) {
+		c := struct {
+			typ   string
+			value interface{}
+			want  string
+			exact string
+		}{typ: typ, value: value, exact: text}
+		if inRange {
+			c.want = text
+		}
+		cases = append(cases, c)
+	}
+	// The types whose limits and their neighbours both float types hold exactly.
+	for _, limits := range []struct {
+		typ       string
+		low, high int
+	}{
+		{"byte", -128, 127}, {"unsignedByte", 0, 255}, {"short", -32768, 32767}, {"unsignedShort", 0, 65535},
+	} {
+		for _, n := range []struct {
+			value   int
+			inRange bool
+		}{
+			{limits.low - 1, false}, {limits.low, true}, {limits.low + 1, true},
+			{limits.high - 1, true}, {limits.high, true}, {limits.high + 1, false},
+		} {
+			add(limits.typ, float32(n.value), n.inRange, strconv.Itoa(n.value))
+			add(limits.typ, float64(n.value), n.inRange, strconv.Itoa(n.value))
+		}
+	}
+	// int and unsignedInt: float64 holds the limits and their neighbours.
+	add("int", float64(-2147483649), false, "-2147483649")
+	add("int", float64(math.MinInt32), true, "-2147483648")
+	add("int", float64(-2147483647), true, "-2147483647")
+	add("int", float64(2147483646), true, "2147483646")
+	add("int", float64(math.MaxInt32), true, "2147483647")
+	add("int", float64(1<<31), false, "2147483648")
+	add("unsignedInt", float64(-1), false, "-1")
+	add("unsignedInt", float64(0), true, "0")
+	add("unsignedInt", float64(1), true, "1")
+	add("unsignedInt", float64(4294967294), true, "4294967294")
+	add("unsignedInt", float64(math.MaxUint32), true, "4294967295")
+	add("unsignedInt", float64(1<<32), false, "4294967296")
+	// Beyond that, the nearest floats on either side of each limit.
+	add("int", float32(-2147483904), false, "-2147483904")
+	add("int", float32(math.MinInt32), true, "-2147483648")
+	add("int", float32(-2147483520), true, "-2147483520")
+	add("int", float32(2147483520), true, "2147483520")
+	add("int", float32(1<<31), false, "2147483648")
+	add("unsignedInt", float32(-1), false, "-1")
+	add("unsignedInt", float32(4294967040), true, "4294967040")
+	add("unsignedInt", float32(1<<32), false, "4294967296")
+	add("long", float64(-9223372036854777856), false, "-9223372036854777856")
+	add("long", float64(math.MinInt64), true, "-9223372036854775808")
+	add("long", float64(-9223372036854774784), true, "-9223372036854774784")
+	add("long", float64(1<<60), true, "1152921504606846976")
+	add("long", float64(9223372036854774784), true, "9223372036854774784")
+	add("long", float64(1<<63), false, "9223372036854775808")
+	add("long", float32(-9223373136366403584), false, "-9223373136366403584")
+	add("long", float32(math.MinInt64), true, "-9223372036854775808")
+	add("long", float32(9223371487098961920), true, "9223371487098961920")
+	add("long", float32(1<<63), false, "9223372036854775808")
+	add("unsignedLong", float64(-1), false, "-1")
+	add("unsignedLong", float64(18446744073709549568), true, "18446744073709549568")
+	add("unsignedLong", float64(1<<64), false, "18446744073709551616")
+	add("unsignedLong", float32(-1), false, "-1")
+	add("unsignedLong", float32(18446742974197923840), true, "18446742974197923840")
+	add("unsignedLong", float32(1<<64), false, "18446744073709551616")
+	// Negative zero keeps its sign, which XML Schema allows for zero in every integer type.
+	add("int", math.Copysign(0, -1), true, "-0")
+	add("unsignedInt", float32(math.Copysign(0, -1)), true, "-0")
+
+	for _, tc := range cases {
+		shapes := map[string]TValue{"scalar": {Type: tc.typ, Value: tc.value}}
+		if arrayType := arrayTypes[tc.typ]; arrayType != "" {
+			shapes["slice"] = TValue{Type: arrayType, Value: slice(tc.value)}
+		}
+		for shape, written := range shapes {
+			t.Run(fmt.Sprintf("%s %s %T(%v)", tc.typ, shape, tc.value, tc.value), func(t *testing.T) {
+				err := write(written)
+				if tc.want == "" {
+					want := tc.exact + " is out of range for " + tc.typ
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("expected %q in an error, got %v", want, err)
+					}
+					if body != nil {
+						t.Error("server contacted")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := `xsi:type="xsd:` + tc.typ + `">` + tc.want + `<`
+				if shape == "slice" {
+					want = `<ns1:` + tc.typ + `>` + tc.want + `</ns1:` + tc.typ + `></ns1:Value>`
+				}
+				if !bytes.Contains(body, []byte(want)) {
+					t.Errorf("expected %s in %s", want, body)
+				}
+			})
+		}
+	}
+}
+
+// TestWriteFloatsNotForcedToAnIntegerKeepTheirForm pins down that only whole floats sent as
+// an integer type are written with all their digits.
+func TestWriteFloatsNotForcedToAnIntegerKeepTheirForm(t *testing.T) {
+	type celsius float64
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Value: float32(2147483520)}, `xsd:float">2.1474835e+09<`},
+		{TValue{Value: float64(1 << 60)}, `xsd:double">1.152921504606847e+18<`},
+		{TValue{Type: "decimal", Value: float32(2147483520)}, `xsd:decimal">2147483500<`},
+		{TValue{Type: "decimal", Value: float64(1 << 60)}, `xsd:decimal">1152921504606847000<`},
+		{TValue{Type: "string", Value: 1e21}, `xsd:string">1e+21<`},
+		{TValue{Type: "int", Value: 1234567.5}, `xsd:int">1.2345675e+06<`},
+		{TValue{Type: "int", Value: float32(0.1)}, `xsd:int">0.1<`},
+		{TValue{Type: "long", Value: celsius(1e21)}, `xsd:long">1e+21<`},
+		{TValue{Type: "ArrayOfDouble", Value: []float64{1 << 60}}, `<ns1:double>1.152921504606847e+18</ns1:double>`},
+		{TValue{Type: "ArrayOfAnyType", Value: []interface{}{float64(1 << 60)}}, `xsd:double">1.152921504606847e+18<`},
+	} {
+		if element := writtenValue(t, tc.value); !strings.Contains(element, tc.want) {
+			t.Errorf("%T(%v) as %q: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, element)
 		}
 	}
 }

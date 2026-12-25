@@ -404,10 +404,13 @@ func isWhole(f float64) bool {
 	return !math.IsInf(f, 0) && f == math.Trunc(f)
 }
 
-// formatXsdFloat renders f with the fewest digits that read back as the same value.
+// formatXsdFloat renders f with the fewest digits that read back as the same value, see
+// below for integer types.
 // xsd:decimal is a fixed-point type: unlike xsd:float and xsd:double, it has neither
 // an exponent nor INF and NaN, which are therefore an error. A whole number forced to an
-// integer type is written without an exponent too.
+// integer type is the exception to the shortest form: an integer type carries an integer,
+// so all digits of the exact value are written, e.g. 2147483520 for that float32, not
+// 2147483500, which only reads back as the same float32.
 func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
 	if typ == "decimal" {
 		if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -423,7 +426,8 @@ func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
 	case math.IsInf(f, -1):
 		return "-INF", nil
 	case integerTypes[typ] && isWhole(f):
-		return strconv.FormatFloat(f, 'f', -1, bitSize), nil
+		// Precision 0 is exact for a whole number; a float32 converts to f without loss.
+		return strconv.FormatFloat(f, 'f', 0, 64), nil
 	default:
 		return strconv.FormatFloat(f, 'g', -1, bitSize), nil
 	}
