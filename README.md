@@ -181,6 +181,10 @@ subscribeResponse, err := s.Subscribe(context.Background(), items, ClientRequest
 // for the SubscriptionPolledRefresh and SubscriptionCancel functionality see TestLiveSubscribe in live_test.go
 ```
 
+`Subscribe` and `SubscriptionPolledRefresh` send `Server.LocaleID` in the request's
+`Options`, so that texts come in that language. A `"LocaleID"` key in the options map
+takes precedence.
+
 ### GetProperties
 ```go
 items := []TItem{

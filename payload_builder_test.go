@@ -499,3 +499,97 @@ func resolvePropertyNames(t *testing.T, body []byte) []xml.Name {
 		}
 	}
 }
+
+// requestOptions returns the attributes of the <Options> element of a request.
+func requestOptions(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	decoder := xml.NewDecoder(strings.NewReader(string(body)))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			t.Fatalf("no <Options> element (%v) in: %s", err, body)
+		}
+		if start, ok := token.(xml.StartElement); ok && start.Name.Local == "Options" {
+			attrs := map[string]string{}
+			for _, attr := range start.Attr {
+				attrs[attr.Name.Local] = attr.Value
+			}
+			return attrs
+		}
+	}
+}
+
+// TestSubscriptionRequestsSendTheServerLocaleID pins down that Subscribe and
+// SubscriptionPolledRefresh ask for the Server's locale: the server keeps no locale
+// between calls, it has to be requested in each one (p. 10, section 2.4).
+func TestSubscriptionRequestsSendTheServerLocaleID(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope("")))
+	})
+	defer ts.Close()
+	ctx := context.Background()
+
+	calls := map[string]func(options map[string]interface{}) error{
+		"Subscribe": func(options map[string]interface{}) error {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := s.Subscribe(ctx, []TItem{{ItemName: "Item1"}}, &crh, &cih, "", false, 0, options)
+			return err
+		},
+		"SubscriptionPolledRefresh": func(options map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, options, TServerTime{UseClientTime: true})
+			return err
+		},
+	}
+	cases := []struct {
+		name     string
+		localeID string
+		options  map[string]interface{}
+		want     map[string]string
+	}{
+		{"server locale", "de-DE", nil,
+			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "de-DE"}},
+		{"server locale and other options", "de-DE", map[string]interface{}{"ReturnItemTime": true},
+			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "de-DE", "ReturnItemTime": "true"}},
+		{"caller's locale wins", "de-DE", map[string]interface{}{"LocaleID": "fr-FR"},
+			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "fr-FR"}},
+		{"no locale", "", nil,
+			map[string]string{"ClientRequestHandle": "crh1"}},
+	}
+	for method, call := range calls {
+		for _, tc := range cases {
+			t.Run(method+" "+tc.name, func(t *testing.T) {
+				s.LocaleID = tc.localeID
+				var before map[string]interface{}
+				if tc.options != nil {
+					before = mergeOptions(tc.options, nil)
+				}
+				if err := call(tc.options); err != nil {
+					t.Fatal(err)
+				}
+				if got := requestOptions(t, body); !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("expected Options %v, got %v", tc.want, got)
+				}
+				if !reflect.DeepEqual(tc.options, before) {
+					t.Errorf("the caller's options were modified: %v", tc.options)
+				}
+			})
+		}
+	}
+}
+
+// TestSubscriptionRequestsRejectANilServer pins down that merging the Server's LocaleID
+// doesn't turn the error for a nil *Server into a panic.
+func TestSubscriptionRequestsRejectANilServer(t *testing.T) {
+	var s *Server
+	crh, cih := "", []string(nil)
+	if _, err := s.Subscribe(context.Background(), nil, &crh, &cih, "", false, 0, nil); err == nil {
+		t.Error("Subscribe: expected an error")
+	}
+	if _, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", 0, "", &crh, nil,
+		TServerTime{UseClientTime: true}); err == nil {
+		t.Error("SubscriptionPolledRefresh: expected an error")
+	}
+}
