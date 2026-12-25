@@ -60,9 +60,14 @@ func newXmlOptions(namespace, elementName string, options map[string]interface{}
 	}
 }
 
+// optionAttrs renders options as attributes. A time.Time, e.g. a RequestDeadline, is
+// written as an xsd:dateTime in UTC instead of in Go's default format.
 func optionAttrs(options map[string]interface{}) []xml.Attr {
 	attrs := make([]xml.Attr, 0, len(options))
 	for key, value := range options {
+		if t, ok := value.(time.Time); ok {
+			value = t.UTC().Format(time.RFC3339Nano)
+		}
 		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: key}, Value: fmt.Sprintf("%v", value)})
 	}
 	return attrs

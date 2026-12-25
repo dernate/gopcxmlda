@@ -593,3 +593,30 @@ func TestSubscriptionRequestsRejectANilServer(t *testing.T) {
 		t.Error("SubscriptionPolledRefresh: expected an error")
 	}
 }
+
+// TestTimeOptionIsSentAsUTCDateTime pins down the form of a time.Time option such as
+// RequestDeadline: an xsd:dateTime, in UTC (p. 34, section 3.1.6).
+func TestTimeOptionIsSentAsUTCDateTime(t *testing.T) {
+	cet := time.FixedZone("CET", 3600)
+	cases := map[string]struct {
+		value time.Time
+		want  string
+	}{
+		"UTC":                  {time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), "2026-01-02T03:04:05Z"},
+		"offset":               {time.Date(2026, 1, 2, 4, 4, 5, 0, cet), "2026-01-02T03:04:05Z"},
+		"fraction of a second": {time.Date(2026, 1, 2, 3, 4, 5, 250_000_000, time.UTC), "2026-01-02T03:04:05.25Z"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			crh, cih := "crh1", []string{"h0"}
+			payload, err := buildReadPayload(testServer(), &crh, &cih, "ns1", []TItem{{ItemName: "Item1"}},
+				map[string]interface{}{"RequestDeadline": tc.value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := requestOptions(t, []byte(payload))["RequestDeadline"]; got != tc.want {
+				t.Errorf("expected RequestDeadline %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
