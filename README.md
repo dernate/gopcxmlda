@@ -155,8 +155,8 @@ The exception is an item, or a property in `Browse` and `GetProperties`, whose o
 `ResultID` is an error code (see [Errors](#errors)). The server has then already said that
 there may be no useful value, so an empty number or boolean gives a `nil` value: the
 response is kept and returned along with the `*OpcResponseError`. The exception does not
-extend to empty elements of an array, to other types such as `dateTime`, or to content that
-isn't empty but invalid.
+extend to empty elements of an array, to an empty `dateTime`, `date` or `time`, to a
+`<Value/>` without `xsi:type`, or to content that isn't empty but invalid.
 
 Any other value that can't be decoded, for whatever reason, discards the whole response.
 This applies to `Write`, `Subscribe` and `SubscriptionPolledRefresh` as well, where the
@@ -286,6 +286,9 @@ are the signed 16-, 32- and 64-bit integers, `unsignedShort`, `unsignedInt` and
 `unsignedLong` the unsigned ones. Go's `int` and `uint` are inferred as `int` and
 `unsignedInt`, which are 32-bit; pass larger values as `int64` or `uint64`, which are sent
 as `long` and `unsignedLong`. Strings are sent as given and their range is not checked.
+There is no `ArrayOfUnsignedByte` in OPC XML-DA, which carries bytes as `base64Binary`
+(section 2.7.1), so the library doesn't know it as an array type: a `[]int{300}` with that
+`Type` is sent under that name with `int` elements, checked against the range of `int` only.
 
 `Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
 without contacting the server if the value can't be sent as that type at all: a pointer,
