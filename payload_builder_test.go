@@ -363,6 +363,85 @@ func TestWriteDecimalIsFixedPoint(t *testing.T) {
 	}
 }
 
+// TestWriteDecimalFromOtherGoTypes pins down that other Go values than float32 and
+// float64 are written as a fixed-point decimal too (p. 23, section 2.7.1), and that
+// nothing but a decimal literal is sent as one.
+func TestWriteDecimalFromOtherGoTypes(t *testing.T) {
+	type level float64
+	type ratio float32
+	for _, tc := range []struct {
+		value interface{}
+		want  string
+	}{
+		{level(1e6), "1000000"},
+		{level(0.00001), "0.00001"},
+		{ratio(0.1), "0.1"},
+		{big.NewFloat(1e6), "1000000"},
+		{big.NewFloat(-0.00001), "-0.00001"},
+		{big.NewInt(-123), "-123"},
+		{-7, "-7"},
+		{"12.50", "12.50"},
+		{"+3", "+3"},
+	} {
+		element, _ := writeAndDecode(t, TValue{Type: "decimal", Value: tc.value})
+		if want := `<ns1:Value xsi:type="xsd:decimal">` + tc.want + `</ns1:Value>`; element != want {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value, tc.value, want, element)
+		}
+	}
+
+	for _, value := range []TValue{
+		{Type: "decimal", Value: level(math.Inf(1))},
+		{Type: "decimal", Value: ratio(math.NaN())},
+		{Type: "decimal", Value: new(big.Float).SetInf(false)},
+		{Type: "decimal", Value: big.NewRat(1, 4)},
+		{Type: "decimal", Value: "1e6"},
+		{Type: "decimal", Value: "12,5"},
+		{Type: "decimal", Value: "12.50\n"},
+		{Type: "decimal", Value: ""},
+		{Type: "decimal", Value: true},
+		{Type: "ArrayOfDecimal", Value: []string{"1", "1e6"}},
+		{Type: "ArrayOfDecimal", Value: []interface{}{1.5, "INF"}},
+	} {
+		requests := 0
+		s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			_, _ = w.Write([]byte(soapEnvelope(`<WriteResponse/>`)))
+		})
+		crh, cih := "", []string(nil)
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Item1", Value: value}}, &crh, &cih, "ns1", nil)
+		ts.Close()
+		if err == nil || !strings.Contains(err.Error(), "decimal") {
+			t.Errorf("%T(%v): expected an error naming decimal, got %v", value.Value, value.Value, err)
+		}
+		if requests != 0 {
+			t.Errorf("%T(%v): expected nothing to be sent", value.Value, value.Value)
+		}
+	}
+}
+
+// TestWriteNamedFloatLikeFloat pins down that a named float type is written as float and
+// double in the same form as float32 and float64.
+func TestWriteNamedFloatLikeFloat(t *testing.T) {
+	type level float64
+	type ratio float32
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Type: "double", Value: level(math.Inf(1))}, "INF"},
+		{TValue{Type: "double", Value: level(math.Inf(-1))}, "-INF"},
+		{TValue{Type: "float", Value: ratio(math.Inf(1))}, "INF"},
+		{TValue{Type: "float", Value: ratio(math.NaN())}, "NaN"},
+		{TValue{Type: "float", Value: ratio(0.1)}, "0.1"},
+		{TValue{Type: "double", Value: level(1e6)}, "1e+06"},
+	} {
+		element, _ := writeAndDecode(t, tc.value)
+		if want := `<ns1:Value xsi:type="xsd:` + tc.value.Type + `">` + tc.want + `</ns1:Value>`; element != want {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value.Value, tc.value.Value, want, element)
+		}
+	}
+}
+
 // TestWriteForcedTypeAcceptsOtherGoTypes pins down that Write only rejects values which
 // can't be rendered as the declared type at all. It doesn't check that the Go type matches
 // the type: callers rely on that to force one.

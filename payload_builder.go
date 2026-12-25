@@ -5,7 +5,9 @@ import (
 	"encoding/xml"
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -328,11 +330,25 @@ func writeTypeQName(namespace, typ string) string {
 	return "xsd:" + typ
 }
 
+// decimalLiteral matches what formatXsdScalar sends as an xsd:decimal: an optional sign,
+// digits and an optional fraction.
+var decimalLiteral = regexp.MustCompile(`^[+-]?[0-9]+(\.[0-9]+)?$`)
+
 // formatXsdScalar renders a single value in the lexical form of the XML Schema type typ.
+// For decimal, a result that is no decimal literal is an error, whatever the Go type.
+func formatXsdScalar(typ string, value interface{}) (string, error) {
+	text, err := formatXsdText(typ, value)
+	if err == nil && typ == "decimal" && !decimalLiteral.MatchString(text) {
+		return "", fmt.Errorf("%q can't be written as a decimal", text)
+	}
+	return text, err
+}
+
+// formatXsdText is formatXsdScalar without the check of the result.
 // fmt's %v is right for most types but not for these: time.Time would come out as
 // "2006-01-02 15:04:05 +0000 UTC" instead of an xsd:dateTime, xsd:date or xsd:time,
 // infinities as "+Inf" instead of "INF", and a []byte (base64Binary) as a list of numbers.
-func formatXsdScalar(typ string, value interface{}) (string, error) {
+func formatXsdText(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
 		switch typ {
@@ -348,9 +364,20 @@ func formatXsdScalar(typ string, value interface{}) (string, error) {
 		return formatXsdFloat(typ, v, 64)
 	case []byte:
 		return base64.StdEncoding.EncodeToString(v), nil
-	default:
-		return fmt.Sprintf("%v", value), nil
+	case *big.Float:
+		if typ == "decimal" {
+			return v.Text('f', -1), nil
+		}
 	}
+	// Named float types are written like float32 and float64.
+	switch rv := reflect.ValueOf(value); {
+	case typ != "decimal" && typ != "float" && typ != "double":
+	case rv.Kind() == reflect.Float32:
+		return formatXsdFloat(typ, rv.Float(), 32)
+	case rv.Kind() == reflect.Float64:
+		return formatXsdFloat(typ, rv.Float(), 64)
+	}
+	return fmt.Sprintf("%v", value), nil
 }
 
 // formatXsdFloat renders f with the fewest digits that read back as the same value.
