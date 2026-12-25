@@ -13,6 +13,12 @@ import (
 // lazy initialization of Client/Timeout on first request is guarded by mu. Do not
 // copy a Server after it has been used (the same rule that applies to sync.Mutex and
 // http.Client).
+//
+// All text a method sends - names, paths, handles, locale, options, filters, property names,
+// namespace and written values - has to be valid UTF-8 and may only contain characters XML
+// 1.0 can carry: tab, LF, CR and everything from U+0020 on except surrogates, U+FFFE and
+// U+FFFF. Otherwise the method returns an error and sends nothing. The keys of an options
+// map also have to be XML names, as they become attribute names.
 type Server struct {
 	Url *url.URL // URL of the server
 	// LocaleID is the locale asked for in every request that can carry one (all but

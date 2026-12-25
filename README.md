@@ -66,6 +66,14 @@ If a server insists on a different media type, override it per server:
 s.ContentType = "application/soap+xml" // the value sent by versions before v1.3.0
 ```
 
+### Text in requests
+Everything is sent as XML, so all text you pass (item names and paths, handles, locale,
+option values, Browse filters and continuation point, property names, namespace and written
+values) has to be valid UTF-8 and may only contain characters XML 1.0 can carry: tab, LF,
+CR and everything from U+0020 on except surrogates, U+FFFE and U+FFFF. Otherwise the method
+returns an error and sends nothing, instead of sending U+FFFD in place of the character. A
+string with arbitrary bytes can be written as `[]byte`, which is sent as `base64Binary`.
+
 ### GetStatus
 ```go
 var clientRequestHandle string
@@ -157,8 +165,10 @@ server has already acted by then: the values are written, the subscription is cr
 
 #### Request options
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
-verbatim, without validation, as attributes of the request's `<Options>` element (except
-`Read`'s `"MaxAge"`, see below). The attributes the specification defines there are
+verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`,
+see below). A key has to be an XML name (no space, quote or `<`, for example), and values
+follow [Text in requests](#text-in-requests); which attribute a key names is not checked.
+The attributes the specification defines there are
 `ReturnErrorText`, `ReturnDiagnosticInfo`, `ReturnItemTime`, `ReturnItemPath`,
 `ReturnItemName`, `RequestDeadline`, `ClientRequestHandle` and `LocaleID`; names are
 case-sensitive. Other keys, e.g. `WaitTime` or `ReturnValuesOnReply`, do not set the
@@ -264,6 +274,9 @@ float type holding 1e6 is an error too. A string may omit the digits before
 or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given. A `time.Time` is sent as
 `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
 with its zone.
+
+A string value, like every other text, has to be one XML can carry, see
+[Text in requests](#text-in-requests).
 
 A number outside the range of its integer type makes `Write` return an error without
 contacting the server, be it a single value or an array element and whether the type is

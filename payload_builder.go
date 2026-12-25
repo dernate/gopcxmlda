@@ -26,8 +26,16 @@ func checkHandleCount(itemCount int, clientItemHandles []string) error {
 
 // marshalPayload marshals body via encoding/xml and wraps the result in the SOAP
 // envelope for namespace. Using encoding/xml for the body (instead of hand-built
-// strings) guarantees that all element/attribute content is properly XML-escaped.
+// strings) guarantees that all element/attribute content is properly XML-escaped. Text that
+// XML can't carry is an error, see checkRequestText; namespace is checked on its own, as it
+// is also written as it is.
 func marshalPayload(namespace string, body interface{}) (string, error) {
+	if err := checkXMLText(namespace); err != nil {
+		return "", fmt.Errorf("gopcxmlda: namespace: %w", err)
+	}
+	if err := checkRequestText(reflect.ValueOf(body), ""); err != nil {
+		return "", err
+	}
 	bodyXML, err := xml.Marshal(body)
 	if err != nil {
 		return "", fmt.Errorf("gopcxmlda: failed to marshal request body: %w", err)
@@ -244,6 +252,7 @@ type xmlWriteValue struct {
 	Namespace string
 	Type      string
 	Value     interface{}
+	at        string // names the value in errors
 }
 
 func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
@@ -258,7 +267,7 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 		for i := 0; i < rv.Len(); i++ {
 			elem := rv.Index(i).Interface()
 			if v.Type == "ArrayOfAnyType" {
-				if err := v.encodeAnyType(e, elem); err != nil {
+				if err := v.encodeAnyType(e, elem, fmt.Sprintf("%s, element %d", v.at, i)); err != nil {
 					return err
 				}
 				continue
@@ -277,18 +286,18 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 			if err := checkScalarKind(elemType, elem); err != nil {
 				return err
 			}
-			text, err := formatXsdScalar(elemType, elem)
+			text, err := writtenText(elemType, elem)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s, element %d: %w", v.at, i, err)
 			}
 			if err := e.EncodeElement(xml.CharData(text), elemStart); err != nil {
 				return err
 			}
 		}
 	} else {
-		text, err := formatXsdScalar(v.Type, v.Value)
+		text, err := writtenText(v.Type, v.Value)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", v.at, err)
 		}
 		if err := e.EncodeToken(xml.CharData(text)); err != nil {
 			return err
@@ -301,7 +310,7 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 // encodeAnyType renders an element of an ArrayOfAnyType: like a <Value> of its own, with an
 // xsi:type inferred from the element's Go type. A nested []interface{} - what decoding any
 // nested array produces - becomes a nested ArrayOfAnyType.
-func (v xmlWriteValue) encodeAnyType(e *xml.Encoder, elem interface{}) error {
+func (v xmlWriteValue) encodeAnyType(e *xml.Encoder, elem interface{}, at string) error {
 	elemType := "ArrayOfAnyType"
 	if _, ok := elem.([]interface{}); !ok {
 		var err error
@@ -314,7 +323,18 @@ func (v xmlWriteValue) encodeAnyType(e *xml.Encoder, elem interface{}) error {
 		Namespace: v.Namespace,
 		Type:      elemType,
 		Value:     elem,
+		at:        at,
 	})
+}
+
+// writtenText is formatXsdScalar for a value that is about to be written: text that XML
+// can't carry is an error.
+func writtenText(typ string, value interface{}) (string, error) {
+	text, err := formatXsdScalar(typ, value)
+	if err != nil {
+		return "", err
+	}
+	return text, checkXMLText(text)
 }
 
 // writeTypeQName returns the xsi:type of a written value. Only the ArrayOf* types are
@@ -453,6 +473,7 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 				Namespace: namespace,
 				Type:      item.Value.Type,
 				Value:     item.Value.Value,
+				at:        fmt.Sprintf("value of item %d (%q)", i, item.ItemName),
 			},
 		}
 	}
