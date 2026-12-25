@@ -484,3 +484,69 @@ func TestReadFillsQualityDefaults(t *testing.T) {
 		}
 	}
 }
+
+// TestGetStatusKeepsEveryLocaleAndInterfaceVersion covers the elements of ServerStatus
+// that may occur several times: the lists hold all of them, the string fields the last.
+func TestGetStatusKeepsEveryLocaleAndInterfaceVersion(t *testing.T) {
+	get := func(t *testing.T, status string) TStatus {
+		s := bodyServer(t, `<GetStatusResponse>`+status+`</GetStatusResponse>`)
+		crh := ""
+		r, err := s.GetStatus(context.Background(), &crh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Response.Status
+	}
+
+	got := get(t, `<Status StartTime="2026-09-04T13:05:53Z" ProductVersion="2.0">`+
+		`<StatusInfo>fine</StatusInfo><VendorInfo>Example Vendor</VendorInfo>`+
+		`<SupportedLocaleIDs>en</SupportedLocaleIDs><SupportedLocaleIDs>en-US</SupportedLocaleIDs><SupportedLocaleIDs>de</SupportedLocaleIDs>`+
+		`<SupportedInterfaceVersions>XML_DA_Version_1_0</SupportedInterfaceVersions>`+
+		`<SupportedInterfaceVersions>Example_Version_2</SupportedInterfaceVersions></Status>`)
+	want := TStatus{
+		ProductVersion: "2.0", StartTime: "2026-09-04T13:05:53Z", StatusInfo: "fine", VendorInfo: "Example Vendor",
+		SupportedLocaleIDs: "de", SupportedInterfaceVersions: "Example_Version_2",
+		SupportedLocaleIDList:         []string{"en", "en-US", "de"},
+		SupportedInterfaceVersionList: []string{"XML_DA_Version_1_0", "Example_Version_2"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("expected %#v, got %#v", want, got)
+	}
+
+	if got, want := get(t, `<Status ProductVersion="2.0"/>`), (TStatus{ProductVersion: "2.0"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("without entries: expected %#v, got %#v", want, got)
+	}
+}
+
+// TestGetStatusFixturesDecodeEveryField pins down the whole TStatus of both dialects.
+func TestGetStatusFixturesDecodeEveryField(t *testing.T) {
+	cases := map[string]TStatus{
+		"gsoap/getstatus.xml": {
+			ProductVersion: "V1.00", StartTime: "2026-09-04T13:05:53.164+00:00",
+			StatusInfo: "The server is running normally.", VendorInfo: "Example OPC XML-DA Server",
+			SupportedLocaleIDs: "en-us", SupportedInterfaceVersions: "XML_DA_Version_1_0",
+			SupportedLocaleIDList:         []string{"en-us"},
+			SupportedInterfaceVersionList: []string{"XML_DA_Version_1_0"},
+		},
+		"axis/getstatus.xml": {
+			ProductVersion: "1.3.17", StartTime: "2026-08-04T06:35:57.157Z",
+			StatusInfo: "Server is open for communication", VendorInfo: "Example OPC XML-DA Gateway",
+			SupportedLocaleIDs: "en", SupportedInterfaceVersions: "XML_DA_Version_1_0",
+			SupportedLocaleIDList:         []string{"en"},
+			SupportedInterfaceVersionList: []string{"XML_DA_Version_1_0"},
+		},
+	}
+	for fixture, want := range cases {
+		t.Run(fixture, func(t *testing.T) {
+			s := fixtureServer(t, http.StatusOK, fixture)
+			crh := ""
+			r, err := s.GetStatus(context.Background(), &crh, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Response.Status; !reflect.DeepEqual(got, want) {
+				t.Errorf("expected %#v, got %#v", want, got)
+			}
+		})
+	}
+}

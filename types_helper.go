@@ -435,6 +435,28 @@ func (q *TQuality) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	return nil
 }
 
+// UnmarshalXML decodes a TStatus, collecting all SupportedLocaleIDs and
+// SupportedInterfaceVersions elements and setting the string fields to the last one of each.
+func (st *TStatus) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type plainStatus TStatus // same fields, without this method - avoids infinite recursion
+	aux := struct {
+		*plainStatus
+		Locales  []string `xml:"SupportedLocaleIDs"`         // shadows plainStatus.SupportedLocaleIDs
+		Versions []string `xml:"SupportedInterfaceVersions"` // shadows plainStatus.SupportedInterfaceVersions
+	}{plainStatus: (*plainStatus)(st)}
+	if err := d.DecodeElement(&aux, &start); err != nil {
+		return err
+	}
+	st.SupportedLocaleIDList, st.SupportedInterfaceVersionList = aux.Locales, aux.Versions
+	if n := len(aux.Locales); n > 0 {
+		st.SupportedLocaleIDs = aux.Locales[n-1]
+	}
+	if n := len(aux.Versions); n > 0 {
+		st.SupportedInterfaceVersions = aux.Versions[n-1]
+	}
+	return nil
+}
+
 // UnmarshalXML decodes a TItem, reading its Timestamp attribute as an xsd:dateTime
 // (see xsdDateTime) instead of as strict RFC 3339. All other fields decode as declared
 // on TItem.

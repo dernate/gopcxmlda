@@ -74,6 +74,9 @@ if err != nil {
     log.Fatal(err)
 }
 fmt.Println(status.Response.Status.ProductVersion)
+// All locales and interface versions the server lists.
+fmt.Println(status.Response.Status.SupportedLocaleIDList)
+fmt.Println(status.Response.Status.SupportedInterfaceVersionList)
 ```
 
 ### Browse
