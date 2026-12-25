@@ -72,6 +72,11 @@ s := gopcxmlda.Server{
 }
 ```
 
+### Response size
+A response may have at most 32 MiB (`gopcxmlda.DefaultMaxResponseBytes`), counted after
+decompression. A larger one is an error, and nothing of it is decoded. Set
+`Server.MaxResponseBytes` to change the limit, e.g. for very large `Browse` results.
+
 ### GetStatus
 ```go
 var ClientRequestHandle string
