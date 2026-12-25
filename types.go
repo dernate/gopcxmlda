@@ -154,7 +154,27 @@ type TItem struct {
 //	dateTime, date, time                       time.Time (UTC if the value has no zone)
 //	base64Binary                               []byte
 //	OPCQuality                                 TQuality
-//	ArrayOf... (incl. ArrayOfAnyType)          []interface{} of the element types
+//	ArrayOf...                                 []interface{}
+//
+// The elements of an array don't all have the Go type listed above for their scalar type,
+// so assert these:
+//
+//	ArrayOfString                              string
+//	ArrayOfBoolean                             bool
+//	ArrayOfByte                                int8
+//	ArrayOfUnsignedByte                        uint8
+//	ArrayOfShort                               int16
+//	ArrayOfUnsignedShort                       uint16
+//	ArrayOfInt                                 int
+//	ArrayOfUnsignedInt                         uint
+//	ArrayOfLong                                int64
+//	ArrayOfUnsignedLong                        uint64
+//	ArrayOfFloat                               float32
+//	ArrayOfDouble, ArrayOfDecimal              float64
+//	ArrayOfDateTime                            time.Time
+//
+// Each element of an ArrayOfAnyType has a type of its own and decodes as in the first
+// table; a nested array is a []interface{} again.
 //
 // Value is nil if the response has no <Value> element for the item, or if the server
 // sent a null value (xsi:nil="true"), e.g. for a write-only item (E_WRITEONLY) or for a

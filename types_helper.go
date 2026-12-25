@@ -534,7 +534,9 @@ func checkValueKind(typ string, value interface{}) error {
 }
 
 // checkScalarKind is checkValueKind for a single value, i.e. for a typ other than ArrayOf*
-// or for an array element.
+// or for an array element. The acceptance of types with their own text form only takes
+// effect for a typ other than ArrayOf*: array elements must have a type that
+// getOpcXmlDaType knows, and a slice type with a String method, like net.IP, is a slice.
 func checkScalarKind(typ string, value interface{}) error {
 	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
