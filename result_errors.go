@@ -80,15 +80,15 @@ func (e OpcErrors) TextFor(resultID string) (string, bool) {
 	return "", false
 }
 
-// hasID reports whether any <Errors> element carried an ID, i.e. whether the response
-// reported an error at all.
-func (e OpcErrors) hasID() bool {
+// firstErrorCode returns the ID of the first <Errors> element that names an error code
+// rather than a success code, or "" if there is none.
+func (e OpcErrors) firstErrorCode() string {
 	for _, entry := range e.Entries {
-		if entry.ID != "" {
-			return true
+		if entry.ID != "" && (ItemResult{ResultID: entry.ID}).Failed() {
+			return entry.ID
 		}
 	}
-	return e.Id != ""
+	return ""
 }
 
 func itemResultsOf(items []TItem, errs OpcErrors) []ItemResult {

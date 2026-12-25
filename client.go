@@ -359,7 +359,8 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 //
 // Check that the response's ServerSubHandle is not empty: if the server rejects all
 // items, it creates no subscription. The call returns no error in that case unless the
-// response has <Errors> (see OpcResponseError); the items carry their ResultIDs.
+// response has <Errors> with an error code (see OpcResponseError); the items carry their
+// ResultIDs.
 //
 // subscriptionPingRate and each item's RequestedSamplingRate must not exceed
 // math.MaxInt32, and each item's DeadBand must be between 0 and 100 (percent); otherwise

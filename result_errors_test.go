@@ -42,7 +42,7 @@ func TestErrorsEntriesStayPairedWithTheirText(t *testing.T) {
 	if !reflect.DeepEqual(opcErr.Errors, wantEntries) {
 		t.Errorf("expected the error to carry the entries, got %+v", opcErr.Errors)
 	}
-	// Backwards compatible fields: the first ID, and all texts in order.
+	// Backwards compatible fields: the first error code, and all texts in order.
 	if opcErr.Id != "E_UNKNOWNITEMNAME" || len(opcErr.Text) != 3 || opcErr.Text[2] != "The item is not readable" {
 		t.Errorf("unexpected Id/Text: %q %q", opcErr.Id, opcErr.Text)
 	}
@@ -150,7 +150,7 @@ func TestItemResultsWithoutErrorsElement(t *testing.T) {
 	if got := read.ItemResults(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("expected %+v, got %+v", want, got)
 	}
-	if read.Response.Errors.hasID() {
+	if read.Response.Errors.firstErrorCode() != "" {
 		t.Fatal("expected no response-level errors")
 	}
 }
@@ -364,5 +364,93 @@ func TestMalformedErrorsElementIsAnError(t *testing.T) {
 	}
 	if !reflect.DeepEqual(read, TRead{}) {
 		t.Errorf("expected a zero result, got %+v", read)
+	}
+}
+
+// TestSuccessCodesAreNoError checks that a response whose only result codes are success
+// codes is returned without an error: with those the value is useful, and a subscription
+// exists (p. 21, section 2.6; p. 37, section 3.1.9). The codes themselves stay visible.
+func TestSuccessCodesAreNoError(t *testing.T) {
+	ctx := context.Background()
+	check := func(t *testing.T, err error, errs OpcErrors, got, want []ItemResult) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("expected no error for a success code, got: %v", err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("expected item results %+v, got %+v", want, got)
+		}
+		if wantErrs := []OpcError{{ID: want[0].ResultID, Text: want[0].Text}}; !reflect.DeepEqual(errs.Entries, wantErrs) {
+			t.Errorf("expected the <Errors> entries %+v, got %+v", wantErrs, errs.Entries)
+		}
+	}
+	t.Run("Write S_CLAMP", func(t *testing.T) {
+		s := bodyServer(t, `<WriteResponse><RItemList><Items ItemName="Setpoint" ResultID="S_CLAMP"/></RItemList>`+
+			`<Errors ID="S_CLAMP"><Text>Clamped</Text></Errors></WriteResponse>`)
+		crh, cih := "", []string(nil)
+		w, err := s.Write(ctx, []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}}}, &crh, &cih, "", nil)
+		check(t, err, w.Response.Errors, w.ItemResults(),
+			[]ItemResult{{ItemName: "Setpoint", ResultID: "S_CLAMP", Text: "Clamped"}})
+	})
+	t.Run("Subscribe prefixed S_UNSUPPORTEDRATE", func(t *testing.T) {
+		s := bodyServer(t, `<SubscribeResponse ServerSubHandle="sub1"><RItemList><Items RevisedSamplingRate="500">`+
+			`<ItemValue ItemName="Power" ResultID="ns1:S_UNSUPPORTEDRATE"/></Items></RItemList>`+
+			`<Errors ID="ns1:S_UNSUPPORTEDRATE"><Text>Rate revised</Text></Errors></SubscribeResponse>`)
+		crh, cih := "", []string(nil)
+		sub, err := s.Subscribe(ctx, []TItem{{ItemName: "Power"}}, &crh, &cih, "", true, 1000, nil)
+		check(t, err, sub.Response.Errors, sub.ItemResults(),
+			[]ItemResult{{ItemName: "Power", ResultID: "ns1:S_UNSUPPORTEDRATE", Text: "Rate revised"}})
+		if sub.Response.ServerSubHandle != "sub1" {
+			t.Errorf("expected ServerSubHandle sub1, got %q", sub.Response.ServerSubHandle)
+		}
+	})
+	t.Run("SubscriptionPolledRefresh S_DATAQUEUEOVERFLOW", func(t *testing.T) {
+		s := bodyServer(t, `<SubscriptionPolledRefreshResponse DataBufferOverflow="true"><RItemList>`+
+			`<Items ItemName="Power" ResultID="S_DATAQUEUEOVERFLOW"/></RItemList>`+
+			`<Errors ID="S_DATAQUEUEOVERFLOW"><Text>Changes lost</Text></Errors></SubscriptionPolledRefreshResponse>`)
+		crh := ""
+		r, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, nil, TServerTime{UseClientTime: true})
+		check(t, err, r.Response.Errors, r.ItemResults(),
+			[]ItemResult{{ItemName: "Power", ResultID: "S_DATAQUEUEOVERFLOW", Text: "Changes lost"}})
+	})
+	t.Run("Read vendor success code", func(t *testing.T) {
+		s := bodyServer(t, `<ReadResponse xmlns:v="http://vendor.example.invalid/codes"><RItemList>`+
+			`<Items ItemName="Power" ResultID="v:S_SIMULATED"/></RItemList>`+
+			`<Errors ID="v:S_SIMULATED"><Text>Simulated</Text></Errors></ReadResponse>`)
+		crh, cih := "", []string(nil)
+		r, err := s.Read(ctx, []TItem{{ItemName: "Power"}}, &crh, &cih, "", nil)
+		check(t, err, r.Response.Errors, r.ItemResults(),
+			[]ItemResult{{ItemName: "Power", ResultID: "v:S_SIMULATED", Text: "Simulated"}})
+	})
+}
+
+// TestErrorIdNamesTheErrorCode checks that a success code sent before the error code
+// neither hides the error nor becomes its Id, and that the error still carries both.
+func TestErrorIdNamesTheErrorCode(t *testing.T) {
+	s := bodyServer(t, `<WriteResponse><RItemList>`+
+		`<Items ItemName="Clamped" ResultID="S_CLAMP"/><Items ItemName="ReadOnly" ResultID="E_READONLY"/></RItemList>`+
+		`<Errors ID="S_CLAMP"><Text>Clamped</Text></Errors>`+
+		`<Errors ID="E_READONLY"><Text>Not writable</Text></Errors></WriteResponse>`)
+	items := []TItem{{ItemName: "Clamped", Value: TValue{Value: 1}}, {ItemName: "ReadOnly", Value: TValue{Value: 2}}}
+	crh, cih := "", []string(nil)
+	w, err := s.Write(context.Background(), items, &crh, &cih, "", nil)
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) {
+		t.Fatalf("expected an *OpcResponseError, got: %v", err)
+	}
+	want := &OpcResponseError{
+		Id:     "E_READONLY",
+		Text:   []string{"Clamped", "Not writable"},
+		Errors: []OpcError{{ID: "S_CLAMP", Text: "Clamped"}, {ID: "E_READONLY", Text: "Not writable"}},
+		Items: []ItemResult{
+			{ItemName: "Clamped", ResultID: "S_CLAMP", Text: "Clamped"},
+			{ItemName: "ReadOnly", ResultID: "E_READONLY", Text: "Not writable"},
+		},
+	}
+	if !reflect.DeepEqual(opcErr, want) {
+		t.Errorf("expected %+v, got %+v", want, opcErr)
+	}
+	if w.Response.Errors.Id != "S_CLAMP" {
+		t.Errorf("expected the response to keep the first <Errors> ID, got %q", w.Response.Errors.Id)
 	}
 }
