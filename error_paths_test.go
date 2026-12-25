@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -159,6 +160,19 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, nil, "")
 			return err
 		},
+	}
+	// Values that have no representation in their declared type.
+	for name, value := range map[string]TValue{
+		"decimal +Inf":        {Type: "decimal", Value: math.Inf(1)},
+		"decimal -Inf":        {Type: "decimal", Value: math.Inf(-1)},
+		"decimal NaN":         {Type: "decimal", Value: math.NaN()},
+		"decimal float32 Inf": {Type: "decimal", Value: float32(math.Inf(1))},
+		"ArrayOfDecimal NaN":  {Type: "ArrayOfDecimal", Value: []float64{1, math.NaN()}},
+	} {
+		cases["Write "+name] = func() error {
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: value}}, crh(), noHandles(), "", nil)
+			return err
+		}
 	}
 	for name, call := range cases {
 		t.Run(name, func(t *testing.T) {

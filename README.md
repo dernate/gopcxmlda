@@ -148,7 +148,8 @@ Without a `Value.Type`, `Write` infers the type from the Go type of `Value.Value
 `int` for an `int`, `ArrayOfDouble` for a `[]float64`). Set `Value.Type` to force another
 one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array of
 `decimal` elements. A value returned by `Read` is written back in its own type if its
-`Type` is kept.
+`Type` is kept. Infinities and NaN can be written as `float` or `double`, but are an error
+for `decimal`, which has no such values.
 
 To write values of different types as one array, set `Type: "ArrayOfAnyType"` with a
 `[]interface{}`. Each element is sent in the type inferred from its Go type; an element
