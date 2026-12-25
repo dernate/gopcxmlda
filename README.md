@@ -196,6 +196,9 @@ propertyOptions := TPropertyOptions{
 var ClientRequestHandle string
 properties, err := s.GetProperties(context.Background(), items, propertyOptions, &ClientRequestHandle, "ns1")
 ```
+
+To request single properties instead of all of them, list their standard names unprefixed
+in `TPropertyOptions.PropertyNames`, e.g. `[]string{"accessRights", "euType"}`.
 ## Testing
 
 The test suite has two stages. The offline stage runs first; start the live stage only

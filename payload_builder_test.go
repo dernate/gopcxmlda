@@ -427,3 +427,75 @@ func TestBuildSubscribePayloadQualifiesItemListType(t *testing.T) {
 		t.Fatalf("expected a qualified xsi:type on the ItemList, got: %s", payload)
 	}
 }
+
+// TestGetPropertiesPropertyNamesAreInTheOPCNamespace resolves the QName in each
+// <PropertyNames> element the way an XML processor does. An unprefixed name has to name
+// the standard property, which needs the OPC XML-DA namespace as default namespace in
+// scope (p. 76/77, section 3.9.1; p. 24: QNames are only equal with equal namespaces).
+func TestGetPropertiesPropertyNamesAreInTheOPCNamespace(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope(`<GetPropertiesResponse/>`)))
+	})
+	defer ts.Close()
+	crh := ""
+	options := TPropertyOptions{PropertyNames: []string{"accessRights", "ns1:euType"}}
+	if _, err := s.GetProperties(context.Background(), []TItem{{ItemName: "Item1"}}, options, &crh, "ns1"); err != nil {
+		t.Fatal(err)
+	}
+
+	const opc = "http://opcfoundation.org/webservices/XMLDA/1.0/"
+	want := []xml.Name{{Space: opc, Local: "accessRights"}, {Space: opc, Local: "euType"}}
+	if got := resolvePropertyNames(t, body); !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected %v, got %v in: %s", want, got, body)
+	}
+}
+
+// resolvePropertyNames returns the QName in every <PropertyNames> element of body,
+// resolved against the namespace declarations in scope there.
+func resolvePropertyNames(t *testing.T, body []byte) []xml.Name {
+	t.Helper()
+	var names []xml.Name
+	// The innermost scope is last; the key "" is the default namespace.
+	scopes := []map[string]string{{}}
+	decoder := xml.NewDecoder(strings.NewReader(string(body)))
+	inName, text := false, ""
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return names
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			scope := map[string]string{}
+			for prefix, space := range scopes[len(scopes)-1] {
+				scope[prefix] = space
+			}
+			for _, attr := range token.Attr {
+				if attr.Name.Space == "xmlns" {
+					scope[attr.Name.Local] = attr.Value
+				} else if attr.Name.Space == "" && attr.Name.Local == "xmlns" {
+					scope[""] = attr.Value
+				}
+			}
+			scopes = append(scopes, scope)
+			inName, text = token.Name.Local == "PropertyNames", ""
+		case xml.CharData:
+			text += string(token)
+		case xml.EndElement:
+			if inName {
+				prefix, local, found := strings.Cut(strings.TrimSpace(text), ":")
+				if !found {
+					prefix, local = "", prefix
+				}
+				names = append(names, xml.Name{Space: scopes[len(scopes)-1][prefix], Local: local})
+				inName = false
+			}
+			scopes = scopes[:len(scopes)-1]
+		}
+	}
+}
