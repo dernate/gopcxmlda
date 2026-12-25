@@ -144,6 +144,12 @@ If the server addresses items by path and name, set `ItemPath` as well; like `Re
 error without contacting the server. Keep this in mind when writing back values from a
 `Read`, which are `nil` for null values.
 
+Without a `Value.Type`, `Write` infers the type from the Go type of `Value.Value` (e.g.
+`int` for an `int`, `ArrayOfDouble` for a `[]float64`). Set `Value.Type` to force another
+one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array of
+`decimal` elements. A value returned by `Read` is written back in its own type if its
+`Type` is kept.
+
 ### Subscribe
 ```go
 items := []TItem{
