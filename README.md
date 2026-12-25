@@ -193,6 +193,20 @@ propertyOptions := TPropertyOptions{
 var ClientRequestHandle string
 properties, err := s.GetProperties(context.Background(), items, propertyOptions, &ClientRequestHandle, "ns1")
 ```
+
+## Security
+- **Transport:** requests are sent to `Server.Url` as it is. Over plain `http`, anyone on
+  the network path can read and alter requests and responses, including written values.
+  Use `https` where the server offers it.
+- **Redirects:** the HTTP client that the library creates doesn't follow them, see
+  [Redirects](#redirects).
+- **Responses:** limited in size (`Server.MaxResponseBytes`, see
+  [Response size](#response-size)), and a value may nest at most 64 levels deep. A
+  response beyond either limit is discarded with an error.
+- **Your own `Server.Client`:** it brings its own redirect policy, TLS configuration and
+  timeouts. The library changes none of them, and `Server.Timeout` has no effect on it.
+  The limits on responses still apply.
+
 ## Testing
 
 The test suite has two stages. The offline stage runs first; start the live stage only
