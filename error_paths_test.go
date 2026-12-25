@@ -192,6 +192,7 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 		"pointer as int":                 {Type: "int", Value: &number},
 		"nil pointer as int":             {Type: "int", Value: (*int)(nil)},
 		"nil *big.Int as decimal":        {Type: "decimal", Value: (*big.Int)(nil)},
+		"nil *big.Int as string":         {Type: "string", Value: (*big.Int)(nil)},
 		"*time.Time as dateTime":         {Type: "dateTime", Value: &now},
 		"map as string":                  {Type: "string", Value: map[string]int{"a": 1}},
 		"struct as string":               {Type: "string", Value: struct{ A int }{1}},
@@ -323,6 +324,24 @@ func TestCalcHoldTimeKeepsFractionalSeconds(t *testing.T) {
 	}
 	if want := "2026-09-25T12:00:00.95Z"; got != want {
 		t.Fatalf("expected HoldTime %s, got %s", want, got)
+	}
+
+	// The same holds for the client's clock: the HoldTime lies between the client times
+	// right before and right after the call, each plus the offset. Truncated to whole
+	// seconds it would lie before them.
+	before := time.Now().Round(0)
+	got, err = calcHoldTime(200, TServerTime{UseClientTime: true})
+	after := time.Now().Round(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, got)
+	if err != nil {
+		t.Fatalf("HoldTime %q is not an xsd:dateTime: %v", got, err)
+	}
+	if offset := 200 * time.Millisecond; parsed.Before(before.Add(offset)) || parsed.After(after.Add(offset)) {
+		t.Fatalf("expected a HoldTime between %s and %s, got %s",
+			before.Add(offset).Format(time.RFC3339Nano), after.Add(offset).Format(time.RFC3339Nano), got)
 	}
 }
 
