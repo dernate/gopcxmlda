@@ -146,6 +146,9 @@ name, and `Read` and `Write` also replace a `"LocaleID"` key with `Server.Locale
 A `RequestDeadline` may be passed as a `time.Time`; it is sent as an
 `xsd:dateTime` in UTC.
 
+With `"ReturnDiagnosticInfo": true` the server is asked for verbose, server-specific
+diagnostic information, which each returned item carries in `TItem.DiagnosticInfo`.
+
 #### Data freshness (MaxAge)
 A server may answer a `Read` from its cache. `MaxAge` is the mechanism the specification
 provides to bound how stale that value may be: a maximum age in milliseconds, where `0`

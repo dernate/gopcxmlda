@@ -550,3 +550,71 @@ func TestGetStatusFixturesDecodeEveryField(t *testing.T) {
 		})
 	}
 }
+
+// TestDiagnosticInfoIsKept checks that the DiagnosticInfo of an item is returned by every
+// method that returns items, in the element order of the schema and in any other.
+func TestDiagnosticInfoIsKept(t *testing.T) {
+	const xsi = ` xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema"`
+	const info, value, quality = `<DiagnosticInfo>example diagnostic</DiagnosticInfo>`,
+		`<Value xsi:type="xsd:int">7</Value>`, `<Quality QualityField="good"/>`
+	// The first item has the schema's order, the second another one, the third none.
+	contents := []string{info + value + quality, quality + value + info, value}
+
+	check := func(t *testing.T, items []TItem, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 3 {
+			t.Fatalf("expected 3 items, got %+v", items)
+		}
+		for i, want := range []string{"example diagnostic", "example diagnostic", ""} {
+			if items[i].DiagnosticInfo != want {
+				t.Errorf("item %d: expected DiagnosticInfo %q, got %q", i, want, items[i].DiagnosticInfo)
+			}
+			assertValue(t, "item value", items[i].Value, "int", 7)
+		}
+	}
+	list := func(open, end string) string {
+		var b strings.Builder
+		for _, content := range contents {
+			b.WriteString(open + content + end)
+		}
+		return b.String()
+	}
+	response := func(name, items string) *Server {
+		return bodyServer(t, `<`+name+xsi+`><RItemList>`+items+`</RItemList></`+name+`>`)
+	}
+	ctx := context.Background()
+	request := []TItem{{ItemName: "Plant/A", Value: TValue{Value: 7}}}
+	options := map[string]interface{}{"ReturnDiagnosticInfo": true}
+
+	t.Run("Read", func(t *testing.T) {
+		s := response("ReadResponse", list(`<Items>`, `</Items>`))
+		crh, cih := "", []string(nil)
+		r, err := s.Read(ctx, request, &crh, &cih, "", options)
+		check(t, r.Response.ItemList.Items, err)
+	})
+	t.Run("Write", func(t *testing.T) {
+		s := response("WriteResponse", list(`<Items>`, `</Items>`))
+		crh, cih := "", []string(nil)
+		r, err := s.Write(ctx, request, &crh, &cih, "", options)
+		check(t, r.Response.ItemList.Items, err)
+	})
+	t.Run("Subscribe", func(t *testing.T) {
+		s := response("SubscribeResponse", list(`<Items><ItemValue>`, `</ItemValue></Items>`))
+		crh, cih := "", []string(nil)
+		r, err := s.Subscribe(ctx, request, &crh, &cih, "", true, 1000, options)
+		var items []TItem
+		for _, item := range r.Response.ItemList.Items {
+			items = append(items, item.ItemValue)
+		}
+		check(t, items, err)
+	})
+	t.Run("SubscriptionPolledRefresh", func(t *testing.T) {
+		s := response("SubscriptionPolledRefreshResponse", list(`<Items>`, `</Items>`))
+		crh := ""
+		r, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, options, TServerTime{})
+		check(t, r.Response.ItemList.Items, err)
+	})
+}

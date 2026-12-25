@@ -101,7 +101,7 @@ type TItemList struct {
 //   - Subscribe requests additionally use RequestedSamplingRate, EnableBuffering and
 //     DeadBand, which have no effect outside of Subscribe.
 //   - Responses (Read/Write/Subscribe/SubscriptionPolledRefresh results) populate
-//     Timestamp, ClientItemHandle, Value, Quality and Error; MaxAge,
+//     Timestamp, ClientItemHandle, Value, Quality, DiagnosticInfo and Error; MaxAge,
 //     RequestedSamplingRate, EnableBuffering and DeadBand are never set by the server
 //     and stay zero-valued.
 type TItem struct {
@@ -117,6 +117,10 @@ type TItem struct {
 	// transmits xsd:date and xsd:time as dateTime and xsd:duration as string, and names
 	// the intended type here, e.g. "xsd:duration" on a Value of type string.
 	ValueTypeQualifier string `xml:"ValueTypeQualifier,attr"`
+	// DiagnosticInfo is the server's verbose, server-specific diagnostic information
+	// about the item, requested with the option "ReturnDiagnosticInfo" (on responses
+	// only). It is empty if the server sent none.
+	DiagnosticInfo string `xml:"DiagnosticInfo"`
 
 	// Request-only fields, used solely by Subscribe(); ignored by Read()/Write() and
 	// never populated on a response.
