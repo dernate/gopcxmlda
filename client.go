@@ -357,10 +357,10 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 // always sent. A RequestedSamplingRate left at 0 therefore requests the fastest
 // practical rate, not the server's default rate.
 //
-// Check that the response's ServerSubHandle is not empty: if the server rejects all
-// items, it creates no subscription. The call returns no error in that case unless the
-// response has <Errors> with an error code (see OpcResponseError); the items carry their
-// ResultIDs.
+// If the server rejects an item, the call returns an *OpcResponseError along with the
+// response. Check the response's ServerSubHandle in that case: it is empty if the server
+// rejected all items and created no subscription. Otherwise the subscription exists for
+// the remaining items, despite the error, and has to be canceled when it isn't used.
 //
 // subscriptionPingRate and each item's RequestedSamplingRate must not exceed
 // math.MaxInt32, and each item's DeadBand must be between 0 and 100 (percent); otherwise

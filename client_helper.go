@@ -147,12 +147,12 @@ func doRequest[T soapResponse](ctx context.Context, s *Server, payload string, a
 	if f := result.fault(); f.FaultCode != "" {
 		errReturn = errors.Join(errReturn, &SoapFaultError{FaultCode: f.FaultCode, FaultString: f.FaultString, Detail: f.Detail})
 	}
-	e := result.responseErrors()
-	if code := e.firstErrorCode(); code != "" {
+	e, items := result.responseErrors(), result.itemResults()
+	if code := firstErrorCode(e, items); code != "" {
 		errReturn = errors.Join(errReturn, &OpcResponseError{
 			Id: code, Text: e.Text, Type: e.Type,
 			Errors: e.Entries,
-			Items:  result.itemResults(),
+			Items:  items,
 		})
 	}
 

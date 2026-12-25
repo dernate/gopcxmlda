@@ -135,23 +135,31 @@ func TestItemResultsOfOtherOperations(t *testing.T) {
 }
 
 // TestItemResultsWithoutErrorsElement covers a server that marks failed items only by
-// their ResultID and sends no <Errors> (e.g. ReturnErrorText off): the call returns no
-// error - as before - but ItemResults still lists the failed items.
+// their ResultID and sends no <Errors> (e.g. ReturnErrorText off): the call returns an
+// error naming the failed items, and the response along with it.
 func TestItemResultsWithoutErrorsElement(t *testing.T) {
-	doc := soapEnvelope(`<ReadResponse><RItemList>` +
-		`<Items ItemName="ok"><Value xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xsd:int">1</Value></Items>` +
-		`<Items ItemName="missing" ClientItemHandle="h1" ResultID="ns1:E_INVALIDITEMPATH"/>` +
+	s := bodyServer(t, `<ReadResponse><RItemList>`+
+		`<Items ItemName="ok"><Value xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="xsd:int">1</Value></Items>`+
+		`<Items ItemName="missing" ClientItemHandle="h1" ResultID="ns1:E_INVALIDITEMPATH"/>`+
 		`</RItemList></ReadResponse>`)
-	var read TRead
-	if err := xml.Unmarshal([]byte(doc), &read); err != nil {
-		t.Fatal(err)
-	}
+	crh, cih := "", []string(nil)
+	read, err := s.Read(context.Background(), []TItem{{ItemName: "ok"}, {ItemName: "missing"}}, &crh, &cih, "", nil)
 	want := []ItemResult{{ItemName: "missing", ClientItemHandle: "h1", ResultID: "ns1:E_INVALIDITEMPATH"}}
 	if got := read.ItemResults(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("expected %+v, got %+v", want, got)
 	}
-	if read.Response.Errors.firstErrorCode() != "" {
-		t.Fatal("expected no response-level errors")
+	if len(read.Response.Errors.Entries) != 0 {
+		t.Fatalf("expected no response-level errors, got %+v", read.Response.Errors.Entries)
+	}
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) {
+		t.Fatalf("expected an *OpcResponseError, got: %v", err)
+	}
+	if wantErr := (&OpcResponseError{Id: "ns1:E_INVALIDITEMPATH", Items: want}); !reflect.DeepEqual(opcErr, wantErr) {
+		t.Errorf("expected %+v, got %+v", wantErr, opcErr)
+	}
+	if items := read.Response.ItemList.Items; len(items) != 2 || items[0].Value.Value != 1 {
+		t.Errorf("expected the healthy item to be returned as well, got %+v", items)
 	}
 }
 
@@ -452,5 +460,95 @@ func TestErrorIdNamesTheErrorCode(t *testing.T) {
 	}
 	if w.Response.Errors.Id != "S_CLAMP" {
 		t.Errorf("expected the response to keep the first <Errors> ID, got %q", w.Response.Errors.Id)
+	}
+}
+
+// TestResultIDAloneDecidesAboutTheError checks for every operation with items that the
+// ResultIDs decide whether the call fails, with <Errors> only adding texts: a server
+// leaves <Errors> out if ReturnErrorText is false (p. 38, section 3.1.9).
+func TestResultIDAloneDecidesAboutTheError(t *testing.T) {
+	ctx := context.Background()
+	items := []TItem{{ItemName: "A", Value: TValue{Value: 1}}}
+	// Each call returns the item results of the response, along with the error.
+	read := func(s *Server) ([]ItemResult, error) {
+		crh, cih := "", []string(nil)
+		r, err := s.Read(ctx, items, &crh, &cih, "", nil)
+		return r.ItemResults(), err
+	}
+	write := func(s *Server) ([]ItemResult, error) {
+		crh, cih := "", []string(nil)
+		r, err := s.Write(ctx, items, &crh, &cih, "", map[string]interface{}{"ReturnErrorText": false})
+		return r.ItemResults(), err
+	}
+	subscribe := func(s *Server) ([]ItemResult, error) {
+		crh, cih := "", []string(nil)
+		r, err := s.Subscribe(ctx, items, &crh, &cih, "", true, 1000, nil)
+		return r.ItemResults(), err
+	}
+	refresh := func(s *Server) ([]ItemResult, error) {
+		crh := ""
+		r, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, nil, TServerTime{UseClientTime: true})
+		return r.ItemResults(), err
+	}
+	browse := func(s *Server) ([]ItemResult, error) {
+		crh := ""
+		r, err := s.Browse(ctx, "", &crh, "", TBrowseOptions{ReturnAllProperties: true})
+		return r.ItemResults(), err
+	}
+	getProperties := func(s *Server) ([]ItemResult, error) {
+		crh := ""
+		r, err := s.GetProperties(ctx, items, TPropertyOptions{ReturnAllProperties: true}, &crh, "")
+		return r.ItemResults(), err
+	}
+	const clampText = `<Errors ID="S_CLAMP"><Text>Clamped</Text></Errors>`
+
+	cases := []struct {
+		name, body string
+		call       func(*Server) ([]ItemResult, error)
+		wantId     string // of the *OpcResponseError; empty if the call must succeed
+		wantItems  []ItemResult
+	}{
+		{"Read", `<ReadResponse><RItemList><Items ItemName="A" ResultID="E_WRITEONLY"/></RItemList></ReadResponse>`,
+			read, "E_WRITEONLY", []ItemResult{{ItemName: "A", ResultID: "E_WRITEONLY"}}},
+		{"Write", `<WriteResponse><RItemList><Items ItemName="A" ResultID="E_READONLY"/></RItemList></WriteResponse>`,
+			write, "E_READONLY", []ItemResult{{ItemName: "A", ResultID: "E_READONLY"}}},
+		{"Subscribe", `<SubscribeResponse ServerSubHandle="sub1"><RItemList><Items><ItemValue ItemName="A" ResultID="v:E_CUSTOM"/></Items></RItemList></SubscribeResponse>`,
+			subscribe, "v:E_CUSTOM", []ItemResult{{ItemName: "A", ResultID: "v:E_CUSTOM"}}},
+		{"SubscriptionPolledRefresh", `<SubscriptionPolledRefreshResponse><RItemList><Items ItemName="A" ResultID="E_UNKNOWNITEMNAME"/></RItemList></SubscriptionPolledRefreshResponse>`,
+			refresh, "E_UNKNOWNITEMNAME", []ItemResult{{ItemName: "A", ResultID: "E_UNKNOWNITEMNAME"}}},
+		{"Browse property", `<BrowseResponse><Elements ItemName="A"><Properties Name="lowEU" ResultID="E_INVALIDPID"/></Elements></BrowseResponse>`,
+			browse, "E_INVALIDPID", []ItemResult{{ItemName: "A", Property: "lowEU", ResultID: "E_INVALIDPID"}}},
+		{"GetProperties list", `<GetPropertiesResponse><PropertyLists ItemName="A" ResultID="E_UNKNOWNITEMNAME"/></GetPropertiesResponse>`,
+			getProperties, "E_UNKNOWNITEMNAME", []ItemResult{{ItemName: "A", ResultID: "E_UNKNOWNITEMNAME"}}},
+		{"GetProperties property", `<GetPropertiesResponse><PropertyLists ItemName="A"><Properties Name="lowEU" ResultID="E_INVALIDPID"/></PropertyLists></GetPropertiesResponse>`,
+			getProperties, "E_INVALIDPID", []ItemResult{{ItemName: "A", Property: "lowEU", ResultID: "E_INVALIDPID"}}},
+
+		{"success code only", `<WriteResponse><RItemList><Items ItemName="A" ResultID="S_CLAMP"/></RItemList></WriteResponse>`,
+			write, "", []ItemResult{{ItemName: "A", ResultID: "S_CLAMP"}}},
+		{"error code after a success code", `<WriteResponse><RItemList><Items ItemName="A" ResultID="S_CLAMP"/><Items ItemName="B" ResultID="E_READONLY"/></RItemList></WriteResponse>`,
+			write, "E_READONLY", []ItemResult{{ItemName: "A", ResultID: "S_CLAMP"}, {ItemName: "B", ResultID: "E_READONLY"}}},
+		{"text for the success code only", `<WriteResponse><RItemList><Items ItemName="A" ResultID="S_CLAMP"/><Items ItemName="B" ResultID="E_READONLY"/></RItemList>` + clampText + `</WriteResponse>`,
+			write, "E_READONLY", []ItemResult{{ItemName: "A", ResultID: "S_CLAMP", Text: "Clamped"}, {ItemName: "B", ResultID: "E_READONLY"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			results, err := tc.call(bodyServer(t, tc.body))
+			if !reflect.DeepEqual(results, tc.wantItems) {
+				t.Errorf("expected the response's item results %+v, got %+v", tc.wantItems, results)
+			}
+			if tc.wantId == "" {
+				if err != nil {
+					t.Fatalf("expected no error, got: %v", err)
+				}
+				return
+			}
+			var opcErr *OpcResponseError
+			if !errors.As(err, &opcErr) {
+				t.Fatalf("expected an *OpcResponseError, got: %v", err)
+			}
+			if opcErr.Id != tc.wantId || !reflect.DeepEqual(opcErr.Items, tc.wantItems) {
+				t.Errorf("expected Id %s and items %+v, got %s and %+v", tc.wantId, tc.wantItems, opcErr.Id, opcErr.Items)
+			}
+		})
 	}
 }

@@ -81,11 +81,18 @@ func (e OpcErrors) TextFor(resultID string) (string, bool) {
 }
 
 // firstErrorCode returns the ID of the first <Errors> element that names an error code
-// rather than a success code, or "" if there is none.
-func (e OpcErrors) firstErrorCode() string {
-	for _, entry := range e.Entries {
+// rather than a success code, otherwise the ResultID of the first failed item, or "" if
+// there is neither. The items count on their own because a server leaves out <Errors> if
+// no texts were requested (ReturnErrorText).
+func firstErrorCode(errs OpcErrors, items []ItemResult) string {
+	for _, entry := range errs.Entries {
 		if entry.ID != "" && (ItemResult{ResultID: entry.ID}).Failed() {
 			return entry.ID
+		}
+	}
+	for _, item := range items {
+		if item.Failed() {
+			return item.ResultID
 		}
 	}
 	return ""
@@ -110,9 +117,10 @@ func itemResultsOf(items []TItem, errs OpcErrors) []ItemResult {
 }
 
 // ItemResults returns every item of the response that carries a ResultID, paired with
-// its text from the response's <Errors>. It works whether or not the call returned an
-// error: a server that isn't asked for error texts (ReturnErrorText) may send no
-// <Errors> at all and mark failed items only by their ResultID.
+// its text from the response's <Errors>. If one of them is an error code, the call also
+// returned an *OpcResponseError with the same list; success codes alone produce no error
+// and are only found here. A server that isn't asked for error texts (ReturnErrorText)
+// may send no <Errors> at all; Text is then empty.
 func (t TRead) ItemResults() []ItemResult {
 	return itemResultsOf(t.Response.ItemList.Items, t.Response.Errors)
 }
