@@ -18,7 +18,8 @@ import (
 // namespace and written values - has to be valid UTF-8 and may only contain characters XML
 // 1.0 can carry: tab, LF, CR and everything from U+0020 on except surrogates, U+FFFE and
 // U+FFFF. Otherwise the method returns an error and sends nothing. The keys of an options
-// map also have to be XML names, as they become attribute names.
+// map also have to be XML names, as they become attribute names; XML whitespace around them
+// is trimmed, see Read.
 //
 // Responses have to be UTF-8; another encoding is an error. The README says how a custom
 // Client can convert it.
