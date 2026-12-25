@@ -104,7 +104,7 @@ type TItem struct {
 	ClientItemHandle string    `xml:"ClientItemHandle,attr"`
 	ItemName         string    `xml:"ItemName,attr"`
 	Value            TValue    `xml:"Value"`
-	Quality          TQuality  `xml:"Quality"`
+	Quality          TQuality  `xml:"Quality"` // zero if no <Quality> element was sent, see TQuality
 	ItemPath         string    `xml:"ItemPath,attr"`
 	Error            string    `xml:"ResultID,attr"`
 	// ValueTypeQualifier is set by the server (on responses only) when the value's
@@ -191,10 +191,15 @@ type TValue struct {
 	Namespace string
 }
 
-// TQuality represents the structure for the quality of an item. The fields hold the
-// attributes as sent; the schema defaults are not filled in. An empty QualityField,
-// LimitField or VendorField therefore means "good", "none" or 0: a server need not send
-// anything for a good quality.
+// TQuality represents the structure for the quality of an item. Attributes that a
+// <Quality> element (or a value of type OPCQuality) leaves out get their schema default:
+// QualityField "good", LimitField "none" and VendorField "0". Attributes that are sent
+// are kept as sent.
+//
+// Without a <Quality> element the TItem's Quality is the zero value, all fields empty, so
+// that "not sent" can be told from "sent". The specification makes the element optional
+// and does not say what its absence means; it only says that values and quality "are
+// returned according to the value's quality" (section 3.1.6).
 type TQuality struct {
 	VendorField  string `xml:"VendorField,attr"`
 	LimitField   string `xml:"LimitField,attr"`

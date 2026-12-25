@@ -452,3 +452,35 @@ func TestNilValuesKeepTheRestOfTheResponse(t *testing.T) {
 		assertValue(t, "other property", properties[1].Value, "string", "kW")
 	})
 }
+
+// TestReadFillsQualityDefaults checks the schema defaults of the Quality attributes on
+// items: they apply to a <Quality> element that is sent, not to a missing one.
+func TestReadFillsQualityDefaults(t *testing.T) {
+	s := bodyServer(t, `<ReadResponse><RItemList>`+
+		`<Items ItemName="Plant/Empty"><Quality/></Items>`+
+		`<Items ItemName="Plant/Limit"><Quality LimitField="low"/></Items>`+
+		`<Items ItemName="Plant/Bad"><Quality QualityField="bad"/></Items>`+
+		`<Items ItemName="Plant/None"/>`+
+		`</RItemList></ReadResponse>`)
+	crh, cih := "", []string(nil)
+	items := []TItem{{ItemName: "Plant/Empty"}, {ItemName: "Plant/Limit"}, {ItemName: "Plant/Bad"}, {ItemName: "Plant/None"}}
+	r, err := s.Read(context.Background(), items, &crh, &cih, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TQuality{
+		{QualityField: "good", LimitField: "none", VendorField: "0"},
+		{QualityField: "good", LimitField: "low", VendorField: "0"},
+		{QualityField: "bad", LimitField: "none", VendorField: "0"},
+		{},
+	}
+	got := r.Response.ItemList.Items
+	if len(got) != len(want) {
+		t.Fatalf("expected %d items, got %+v", len(want), got)
+	}
+	for i, item := range got {
+		if item.Quality != want[i] {
+			t.Errorf("%s: expected %+v, got %+v", item.ItemName, want[i], item.Quality)
+		}
+	}
+}
