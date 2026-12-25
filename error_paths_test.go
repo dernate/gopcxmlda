@@ -527,3 +527,26 @@ func TestFaultWithoutFaultCodeIsAFault(t *testing.T) {
 		})
 	}
 }
+
+// TestFaultAfterAnotherElementIsAFault checks that a SOAP fault is found wherever it
+// stands in the Body, not only as its first element.
+func TestFaultAfterAnotherElementIsAFault(t *testing.T) {
+	const fault = `<Fault><faultcode>E_FAIL</faultcode><faultstring>server failed</faultstring></Fault>`
+	for name, body := range map[string]string{
+		"after the response element": `<GetStatusResponse/>` + fault,
+		"after a multiRef":           `<multiRef/>` + fault,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bodyServer(t, body)
+			crh := ""
+			_, err := s.GetStatus(context.Background(), &crh, "")
+			var faultErr *SoapFaultError
+			if !errors.As(err, &faultErr) {
+				t.Fatalf("expected a *SoapFaultError, got: %v", err)
+			}
+			if faultErr.FaultCode != "E_FAIL" {
+				t.Errorf("unexpected fault: %+v", faultErr)
+			}
+		})
+	}
+}

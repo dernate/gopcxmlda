@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -803,5 +804,137 @@ func TestValueKeepsNullsAndEmptyStrings(t *testing.T) {
 		`<anyType xsi:type="xsd:int" xsi:nil="true"/><anyType xsi:type="xsd:string"/></Value>`)
 	if err != nil || !reflect.DeepEqual(v.Value, []interface{}{nil, ""}) {
 		t.Errorf(`expected [nil ""], got %#v, %v`, v.Value, err)
+	}
+}
+
+// decodeScalarAndElement decodes text once as a scalar of typ and once as the element of
+// the typed array of that type, and calls check with each result.
+func decodeScalarAndElement(t *testing.T, typ, text string, check func(t *testing.T, got interface{}, element bool, err error)) {
+	t.Helper()
+	t.Run(typ+"/"+text, func(t *testing.T) {
+		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:`+typ+`">`+text+`</Value>`)
+		check(t, v.Value, false, err)
+	})
+	t.Run(numericAndBooleanTypes[typ]+"/"+text, func(t *testing.T) {
+		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:`+numericAndBooleanTypes[typ]+`">`+
+			`<`+typ+`>`+text+`</`+typ+`></Value>`)
+		var got interface{}
+		if elements, ok := v.Value.([]interface{}); ok && len(elements) == 1 {
+			got = elements[0]
+		}
+		check(t, got, true, err)
+	})
+}
+
+func wantDecodeError(t *testing.T, got interface{}, _ bool, err error) {
+	t.Helper()
+	if err == nil {
+		t.Errorf("expected an error, got %#v", got)
+	}
+}
+
+// TestValueRejectsGarbageNumbers pins down that text which is no number is an error for
+// every numeric type, not the 0 a failed parse yields.
+func TestValueRejectsGarbageNumbers(t *testing.T) {
+	for _, typ := range []string{"byte", "short", "int", "long", "unsignedByte", "unsignedShort",
+		"unsignedInt", "unsignedLong", "float", "double", "decimal"} {
+		decodeScalarAndElement(t, typ, "abc", wantDecodeError)
+		if strings.HasPrefix(typ, "unsigned") {
+			decodeScalarAndElement(t, typ, "-1", wantDecodeError)
+		}
+	}
+}
+
+// TestValueNumberRanges pins down where a number is out of range. Some types are decoded
+// into a wider Go type than their XML Schema type, and then accept what that holds.
+func TestValueNumberRanges(t *testing.T) {
+	for _, tc := range []struct{ typ, text string }{
+		{"byte", "32768"}, {"byte", "-32769"},
+		{"short", "32768"}, {"short", "-32769"},
+		{"int", "9223372036854775808"}, {"long", "9223372036854775808"},
+		{"unsignedByte", "65536"}, {"unsignedShort", "65536"},
+		{"unsignedInt", "18446744073709551616"}, {"unsignedLong", "18446744073709551616"},
+		{"float", "3.5e38"}, {"float", "-3.5e38"},
+		{"double", "1e309"}, {"decimal", "1e309"},
+	} {
+		decodeScalarAndElement(t, tc.typ, tc.text, wantDecodeError)
+	}
+
+	// The elements of ArrayOfByte and ArrayOfUnsignedByte are 8 bits wide, unlike the
+	// scalars.
+	for _, tc := range []struct {
+		typ, text string
+		scalar    interface{}
+	}{
+		{"byte", "128", int16(128)},
+		{"byte", "-129", int16(-129)},
+		{"unsignedByte", "256", uint16(256)},
+	} {
+		decodeScalarAndElement(t, tc.typ, tc.text, func(t *testing.T, got interface{}, element bool, err error) {
+			if element {
+				wantDecodeError(t, got, element, err)
+			} else if err != nil || got != tc.scalar {
+				t.Errorf("expected %#v, got %#v, %v", tc.scalar, got, err)
+			}
+		})
+	}
+
+	type accepted struct {
+		typ, text       string
+		scalar, element interface{}
+	}
+	cases := []accepted{
+		{"unsignedInt", "4294967295", uint64(4294967295), uint(4294967295)},
+		{"float", "16777217", float32(16777216), float32(16777216)},
+		{"double", "16777217", float64(16777217), float64(16777217)},
+		{"double", "3.5e38", 3.5e38, 3.5e38},
+		{"decimal", "3.5e38", 3.5e38, 3.5e38},
+	}
+	// int and uint, the Go types of int and ArrayOfUnsignedInt elements, are 64 bits wide
+	// on 64-bit platforms only.
+	if strconv.IntSize == 64 {
+		wide := int64(2147483648)
+		unsigned := uint64(4294967296)
+		cases = append(cases,
+			accepted{"int", "2147483648", int(wide), int(wide)},
+			accepted{"unsignedInt", "4294967296", unsigned, uint(unsigned)})
+	}
+	for _, tc := range cases {
+		decodeScalarAndElement(t, tc.typ, tc.text, func(t *testing.T, got interface{}, element bool, err error) {
+			want := tc.scalar
+			if element {
+				want = tc.element
+			}
+			if err != nil || got != want {
+				t.Errorf("expected %#v, got %#v, %v", want, got, err)
+			}
+		})
+	}
+}
+
+// TestValueIntegersAreDecimal pins down that integers are read in base 10 only: neither
+// prefixes nor digit separators count, and a leading zero doesn't make a number octal.
+func TestValueIntegersAreDecimal(t *testing.T) {
+	for typ, ten := range map[string][2]interface{}{ // the scalar and the element
+		"byte":          {int16(10), int8(10)},
+		"short":         {int16(10), int16(10)},
+		"int":           {10, 10},
+		"long":          {int64(10), int64(10)},
+		"unsignedByte":  {uint16(10), uint8(10)},
+		"unsignedShort": {uint16(10), uint16(10)},
+		"unsignedInt":   {uint64(10), uint(10)},
+		"unsignedLong":  {uint64(10), uint64(10)},
+	} {
+		decodeScalarAndElement(t, typ, "0x10", wantDecodeError)
+		decodeScalarAndElement(t, typ, "1_000", wantDecodeError)
+		decodeScalarAndElement(t, typ, "010", func(t *testing.T, got interface{}, element bool, err error) {
+			want := ten[0]
+			if element {
+				want = ten[1]
+			}
+			if err != nil || got != want {
+				t.Errorf("expected %#v, got %#v, %v", want, got, err)
+			}
+		})
 	}
 }

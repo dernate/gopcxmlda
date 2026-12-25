@@ -1064,3 +1064,40 @@ func TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes(t *testing.T) {
 		}
 	}
 }
+
+// TestWriteSendsStringsForIntegerTypesAsGiven checks that the range of int is not applied
+// to a string: it is the caller's own text.
+func TestWriteSendsStringsForIntegerTypesAsGiven(t *testing.T) {
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Type: "int", Value: "5000000000"}, `xsi:type="xsd:int">5000000000<`},
+		{TValue{Type: "ArrayOfInt", Value: []string{"5000000000"}}, `<ns1:int>5000000000</ns1:int>`},
+	} {
+		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value.Value, tc.value.Value, tc.want, got)
+		}
+	}
+}
+
+// TestWriteRangeCheckGoesOnAfterAnUnknownElement checks that an array element of an
+// unsupported type doesn't end the range check of the elements after it.
+func TestWriteRangeCheckGoesOnAfterAnUnknownElement(t *testing.T) {
+	if strconv.IntSize == 32 {
+		t.Skip("an int can't be out of range for int")
+	}
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("server contacted despite a value out of range")
+	})
+	defer ts.Close()
+
+	type unsupported struct{}
+	tooBig := int64(5_000_000_000)
+	crh, cih := "", []string(nil)
+	_, err := s.Write(context.Background(), []TItem{{ItemName: "Plant/Mixed", Value: TValue{
+		Type: "ArrayOfAnyType", Value: []interface{}{unsupported{}, int(tooBig)}}}}, &crh, &cih, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "element 1") || !strings.Contains(err.Error(), "out of range for int ") {
+		t.Errorf("expected element 1 to be out of range, got: %v", err)
+	}
+}
