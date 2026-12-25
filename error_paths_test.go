@@ -120,6 +120,15 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 			_, err := s.Write(ctx, []TItem{{ItemName: "A"}}, crh(), noHandles(), "", nil)
 			return err
 		},
+		"Write nil value with an explicit type": func() error {
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: TValue{Type: "string"}}}, crh(), noHandles(), "", nil)
+			return err
+		},
+		"Write nil element in a slice": func() error {
+			value := TValue{Type: "ArrayOfAnyType", Value: []interface{}{1, nil}}
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: value}}, crh(), noHandles(), "", nil)
+			return err
+		},
 		"Write unsupported value type": func() error {
 			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: TValue{Value: struct{}{}}}}, crh(), noHandles(), "", nil)
 			return err
