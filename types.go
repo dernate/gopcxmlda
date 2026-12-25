@@ -19,6 +19,9 @@ import (
 // 1.0 can carry: tab, LF, CR and everything from U+0020 on except surrogates, U+FFFE and
 // U+FFFF. Otherwise the method returns an error and sends nothing. The keys of an options
 // map also have to be XML names, as they become attribute names.
+//
+// Responses have to be UTF-8; another encoding is an error. The README says how a custom
+// Client can convert it.
 type Server struct {
 	Url *url.URL // URL of the server
 	// LocaleID is the locale asked for in every request that can carry one (all but
@@ -194,6 +197,10 @@ type TItem struct {
 //
 // A dateTime may end a day with 24:00:00, which is the first instant of the following day; as
 // a time, 24:00:00 is the same as 00:00:00.
+//
+// A decimal is held as a float64, which keeps only about 15 to 17 significant digits. A
+// single value is not checked against the range of its declared type, only against that of
+// the Go type: a byte of 128 is read as int16(128).
 //
 // Each element of an ArrayOfAnyType has a type of its own and decodes as in the first
 // table; a nested array is a []interface{} again.
