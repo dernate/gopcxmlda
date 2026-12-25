@@ -423,6 +423,18 @@ func decodeBase64Binary(value string) ([]byte, error) {
 	return decoded, nil
 }
 
+// UnmarshalXML decodes a TQuality, filling in the schema defaults for the attributes the
+// element leaves out.
+func (q *TQuality) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type plainQuality TQuality // same fields, without this method - avoids infinite recursion
+	aux := plainQuality{VendorField: "0", LimitField: "none", QualityField: "good"}
+	if err := d.DecodeElement(&aux, &start); err != nil {
+		return err
+	}
+	*q = TQuality(aux)
+	return nil
+}
+
 // UnmarshalXML decodes a TItem, reading its Timestamp attribute as an xsd:dateTime
 // (see xsdDateTime) instead of as strict RFC 3339. All other fields decode as declared
 // on TItem.

@@ -718,3 +718,26 @@ func TestWriteDateAndTimeForms(t *testing.T) {
 		})
 	}
 }
+
+// TestValueDecodesOPCQualityDefaults pins down that the attributes an OPCQuality value
+// leaves out get their schema default, and that sent ones are kept as sent.
+func TestValueDecodesOPCQualityDefaults(t *testing.T) {
+	cases := []struct {
+		attrs string
+		want  TQuality
+	}{
+		{``, TQuality{QualityField: "good", LimitField: "none", VendorField: "0"}},
+		{` QualityField="bad"`, TQuality{QualityField: "bad", LimitField: "none", VendorField: "0"}},
+		{` LimitField="low"`, TQuality{QualityField: "good", LimitField: "low", VendorField: "0"}},
+		{` VendorField="7"`, TQuality{QualityField: "good", LimitField: "none", VendorField: "7"}},
+	}
+	for _, tc := range cases {
+		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:OPCQuality"`+tc.attrs+`/>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Value != tc.want {
+			t.Errorf("%q: expected %+v, got %#v", tc.attrs, tc.want, v.Value)
+		}
+	}
+}
