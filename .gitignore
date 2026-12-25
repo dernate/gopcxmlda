@@ -25,3 +25,6 @@ go.work
 
 gold_tests/
 .idea/
+
+# Local Claude Code instructions
+CLAUDE.md
