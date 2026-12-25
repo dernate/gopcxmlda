@@ -15,6 +15,10 @@ import (
 // DefaultTimeout is used for a Server whose Timeout field is left at its zero value.
 const DefaultTimeout = 10 * time.Second
 
+// DefaultMaxResponseBytes is used for a Server whose MaxResponseBytes field is zero or
+// negative: 32 MiB.
+const DefaultMaxResponseBytes = 32 << 20
+
 // validate checks that the Server is usable before a request is built or sent.
 func (s *Server) validate() error {
 	if s == nil {
@@ -69,6 +73,15 @@ func (s *Server) contentType() string {
 	return DefaultContentType
 }
 
+// maxResponseBytes returns the size limit of a response body: Server.MaxResponseBytes if
+// positive, otherwise DefaultMaxResponseBytes.
+func (s *Server) maxResponseBytes() int64 {
+	if s.MaxResponseBytes > 0 {
+		return s.MaxResponseBytes
+	}
+	return DefaultMaxResponseBytes
+}
+
 // quoteSOAPAction renders a soapAction URI as a SOAPAction header value. SOAP 1.1
 // (section 6.1.1) defines the value as a quoted string (SOAPAction: "URI"), which is
 // also what .NET and Java SOAP clients send; some strict servers compare the header
@@ -94,6 +107,8 @@ func redirectError(resp *http.Response) error {
 }
 
 // send sends a payload to the server and returns the byte response and an error if any.
+// It reads at most Server.MaxResponseBytes of the response: the transport decompresses
+// gzip by itself, so the size on the wire says nothing about the size in memory.
 func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]byte, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
@@ -131,8 +146,13 @@ func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]
 	if resp.StatusCode != http.StatusOK {
 		errReturn = errors.Join(errReturn, fmt.Errorf("unexpected response status: %s", resp.Status))
 	}
-	respbody, err := io.ReadAll(resp.Body)
+	limit := s.maxResponseBytes()
+	respbody, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, limit))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			err = fmt.Errorf("gopcxmlda: the response is larger than the limit of %d bytes (Server.MaxResponseBytes)", limit)
+		}
 		return nil, errors.Join(errReturn, err)
 	}
 	return respbody, errReturn

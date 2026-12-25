@@ -1,8 +1,11 @@
 package gopcxmlda
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -126,5 +129,110 @@ func TestCallerSuppliedClientKeepsItsRedirectPolicy(t *testing.T) {
 	}
 	if s.Client != client || client.CheckRedirect != nil {
 		t.Error("expected the caller's client to stay unmodified")
+	}
+}
+
+// paddedReadResponse returns a well-formed Read response of exactly size bytes.
+func paddedReadResponse(t *testing.T, size int) []byte {
+	t.Helper()
+	body := soapEnvelope(readBody)
+	if len(body) > size {
+		t.Fatalf("a response of %d bytes doesn't fit into %d", len(body), size)
+	}
+	return []byte(body + strings.Repeat(" ", size-len(body)))
+}
+
+// limitedServer returns a Server with the given MaxResponseBytes that answers every
+// request with status and body, declaring the given Content-Encoding (none if empty).
+func limitedServer(t *testing.T, limit int64, status int, encoding string, body []byte) *Server {
+	t.Helper()
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if encoding != "" {
+			w.Header().Set("Content-Encoding", encoding)
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	})
+	t.Cleanup(ts.Close)
+	s.MaxResponseBytes = limit
+	return s
+}
+
+func gzipped(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// TestResponseSizeLimit pins down that a response is decoded up to and including
+// MaxResponseBytes, counted after decompression, and discarded as a whole beyond it.
+func TestResponseSizeLimit(t *testing.T) {
+	const limit = 4096
+	atLimit, overLimit := paddedReadResponse(t, limit), paddedReadResponse(t, limit+1)
+	if n := len(gzipped(t, overLimit)); n >= limit {
+		t.Fatalf("expected the compressed body to be below the limit, got %d bytes", n)
+	}
+
+	accepted := map[string]*Server{
+		"at the limit":             limitedServer(t, limit, http.StatusOK, "", atLimit),
+		"at the limit, compressed": limitedServer(t, limit, http.StatusOK, "gzip", gzipped(t, atLimit)),
+		"largest possible limit":   limitedServer(t, math.MaxInt64, http.StatusOK, "", overLimit),
+		"default limit":            limitedServer(t, 0, http.StatusOK, "", overLimit),
+	}
+	for name, s := range accepted {
+		t.Run(name, func(t *testing.T) {
+			read, err := callRead(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if items := read.Response.ItemList.Items; len(items) != 1 || items[0].ItemName != "Demo/Tank1/Level" {
+				t.Fatalf("expected the item to be decoded, got %+v", items)
+			}
+		})
+	}
+
+	rejected := map[string]struct {
+		s    *Server
+		want []string
+	}{
+		"over the limit":             {limitedServer(t, limit, http.StatusOK, "", overLimit), nil},
+		"over the limit, compressed": {limitedServer(t, limit, http.StatusOK, "gzip", gzipped(t, overLimit)), nil},
+		"over the limit, HTTP 500":   {limitedServer(t, limit, http.StatusInternalServerError, "", overLimit), []string{"500"}},
+	}
+	for name, tc := range rejected {
+		t.Run(name, func(t *testing.T) {
+			read, err := callRead(tc.s)
+			if err == nil {
+				t.Fatal("expected an error for a response over the limit")
+			}
+			for _, want := range append(tc.want, "4096", "MaxResponseBytes") {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("expected the error to contain %q, got: %v", want, err)
+				}
+			}
+			if !reflect.DeepEqual(read, TRead{}) {
+				t.Errorf("expected a zero result, got %+v", read)
+			}
+		})
+	}
+}
+
+func TestMaxResponseBytesDefault(t *testing.T) {
+	if DefaultMaxResponseBytes != 32<<20 {
+		t.Errorf("expected a default of 32 MiB, got %d", DefaultMaxResponseBytes)
+	}
+	for configured, want := range map[int64]int64{
+		0: DefaultMaxResponseBytes, -1: DefaultMaxResponseBytes, 1: 1, 64 << 20: 64 << 20,
+	} {
+		if got := (&Server{MaxResponseBytes: configured}).maxResponseBytes(); got != want {
+			t.Errorf("MaxResponseBytes %d: expected a limit of %d, got %d", configured, want, got)
+		}
 	}
 }

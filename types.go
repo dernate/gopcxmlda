@@ -32,6 +32,12 @@ type Server struct {
 	// "application/soap+xml" - the value sent by earlier versions of this package.
 	ContentType string
 
+	// MaxResponseBytes limits the size of a response body, counted after decompression.
+	// A longer response is an error and nothing of it is decoded, so that a server can't
+	// exhaust the memory of the calling process. Zero or negative means
+	// DefaultMaxResponseBytes.
+	MaxResponseBytes int64
+
 	mu sync.Mutex // guards lazy initialization of Client/Timeout in send()
 }
 
