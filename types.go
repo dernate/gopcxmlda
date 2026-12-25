@@ -167,6 +167,8 @@ type TItem struct {
 //	OPCQuality                                 TQuality
 //	ArrayOf... (incl. ArrayOfAnyType)          []interface{} of the element types
 //
+// A response whose values nest more than 64 levels deep is discarded with an error.
+//
 // For values the server transmits in a substitute type (date/time as dateTime,
 // duration as string), TItem.ValueTypeQualifier names the intended type.
 type TValue struct {
