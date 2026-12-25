@@ -618,3 +618,21 @@ func TestDiagnosticInfoIsKept(t *testing.T) {
 		check(t, r.Response.ItemList.Items, err)
 	})
 }
+
+// TestReadRejectsResponseWithEmptyNumber checks that an empty number discards the whole
+// response instead of delivering a 0 next to the other items.
+func TestReadRejectsResponseWithEmptyNumber(t *testing.T) {
+	s := bodyServer(t, `<ReadResponse xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" `+
+		`xmlns:xsd="http://www.w3.org/2001/XMLSchema"><RItemList>`+
+		`<Items ItemName="Plant/Power"><Value xsi:type="xsd:int">74</Value></Items>`+
+		`<Items ItemName="Plant/Level"><Value xsi:type="xsd:double"/></Items>`+
+		`</RItemList></ReadResponse>`)
+	crh, cih := "", []string(nil)
+	r, err := s.Read(context.Background(), []TItem{{ItemName: "Plant/Power"}, {ItemName: "Plant/Level"}}, &crh, &cih, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "double") {
+		t.Fatalf("expected an error naming the type, got: %v", err)
+	}
+	if !reflect.DeepEqual(r, TRead{}) {
+		t.Errorf("expected a zero response, got %+v", r)
+	}
+}

@@ -133,6 +133,10 @@ An item's `Value.Value` is `nil` if the server returned no value for it or a nul
 assertion that panics. The same applies to the values returned by `Subscribe`,
 `SubscriptionPolledRefresh`, `Browse` and `GetProperties`.
 
+A number or boolean that the server sends empty without `xsi:nil="true"` is not read as 0
+or `false`: the call returns an error and nothing of the response. The same holds for an
+empty element of a numeric or boolean array, even one marked `xsi:nil`.
+
 #### Request options
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
 verbatim, without validation, as attributes of the request's `<Options>` element (except
