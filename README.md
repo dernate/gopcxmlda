@@ -89,7 +89,10 @@ options := gopcxmlda.TBrowseOptions{ItemName: "my/OPC/branch"} // itemPath stays
 var clientRequestHandle string
 for {
     browseResponse, err := s.Browse(context.Background(), "", &clientRequestHandle, "ns1", options)
-    if err != nil {
+    var opcErr *gopcxmlda.OpcResponseError
+    if errors.As(err, &opcErr) {
+        log.Print(err) // see Errors; the response is usable
+    } else if err != nil {
         log.Fatal(err)
     }
     for _, element := range browseResponse.Response.Elements {
@@ -120,7 +123,10 @@ options := map[string]interface{}{
 var clientRequestHandle string
 var clientItemHandles []string
 readResponse, err := s.Read(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", options)
-if err != nil {
+var opcErr *gopcxmlda.OpcResponseError
+if errors.As(err, &opcErr) {
+    log.Print(err) // some items failed; the others are in the response
+} else if err != nil {
     log.Fatal(err)
 }
 for _, item := range readResponse.Response.ItemList.Items {
@@ -137,6 +143,11 @@ A number or boolean that the server sends empty without `xsi:nil="true"` is not 
 or `false`: the call returns an error and nothing of the response. The same holds for an
 empty element of a numeric or boolean array, even one marked `xsi:nil`.
 
+A value that can't be decoded, for this or any other reason, discards the whole response.
+This applies to `Write`, `Subscribe` and `SubscriptionPolledRefresh` as well, where the
+server has already acted by then: the values are written, the subscription is created
+(its `ServerSubHandle` is lost with the response), or the changes are delivered.
+
 #### Request options
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
 verbatim, without validation, as attributes of the request's `<Options>` element (except
@@ -151,7 +162,9 @@ name.
 `SubscriptionCancel`), so that texts come in that language. If it is empty, no `LocaleID`
 is sent and the server uses its default locale. A `"LocaleID"` key in the options map
 takes precedence; an empty string there is sent as it is and asks for the invariant
-(culture-insensitive) locale, which a server may or may not support.
+(culture-insensitive) locale, which a server may or may not support. Only `Read`, `Write`,
+`Subscribe` and `SubscriptionPolledRefresh` take an options map, so `GetStatus`, `Browse`
+and `GetProperties` can't ask for the invariant locale.
 
 A `RequestDeadline` may be passed as a `time.Time`; it is sent as an
 `xsd:dateTime` in UTC.
@@ -188,7 +201,10 @@ options := map[string]interface{}{
 var clientRequestHandle string
 var clientItemHandles []string
 readResponse, err := s.Read(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", options)
-if err != nil {
+var opcErr *gopcxmlda.OpcResponseError
+if errors.As(err, &opcErr) {
+    log.Print(err) // some items failed; the others are in the response
+} else if err != nil {
     log.Fatal(err)
 }
 fmt.Println(readResponse.ItemResults())
@@ -307,18 +323,29 @@ var pollRequestHandle string
 for i := 0; i < 10; i++ {
     // The server holds the request until serverTime + 1000 ms.
     refresh, err := s.SubscriptionPolledRefresh(context.Background(), serverSubHandle, 1000, "ns1", &pollRequestHandle, nil, serverTime)
-    if err != nil {
-        log.Fatal(err)
+    var invalid *gopcxmlda.InvalidServerSubHandlesError
+    var opcErr *gopcxmlda.OpcResponseError
+    if errors.As(err, &invalid) {
+        log.Print(err) // the subscription is gone
+        break
+    } else if errors.As(err, &opcErr) {
+        log.Print(refresh.ItemResults()) // some items failed; go on with the others
+    } else if err != nil {
+        log.Print(err)
+        break // cancel the subscription below
     }
     for _, item := range refresh.Response.ItemList.Items {
         fmt.Println(item.ClientItemHandle, item.Value.Value)
     }
-    serverTime.ServerTime = refresh.Response.Result.ReplyTime
+    // Keep the previous time if the reply carries none.
+    if replyTime := refresh.Response.Result.ReplyTime; !replyTime.IsZero() {
+        serverTime.ServerTime = replyTime
+    }
 }
 
 var cancelRequestHandle string
 if _, err := s.SubscriptionCancel(context.Background(), serverSubHandle, "ns1", &cancelRequestHandle); err != nil {
-    log.Fatal(err)
+    log.Print(err)
 }
 ```
 
@@ -332,6 +359,10 @@ created) must be longer than the hold offset plus 500 ms plus the network round 
 With a zero `TServerTime{}` no `HoldTime` is sent. The specification says for that case
 "If HoldTime is missing, then WaitTime is ignored": the server is not asked to hold the
 request back or to wait for changes, so pace a polling loop yourself or pass a time.
+
+So keep the previous `ReplyTime` when a call failed or the reply carried none. Passing the
+zero time on instead sends no `HoldTime`: the server then ignores `WaitTime` and answers at
+once, and the loop is no longer throttled.
 
 ### GetProperties
 ```go
@@ -347,7 +378,10 @@ propertyOptions := gopcxmlda.TPropertyOptions{
 }
 var clientRequestHandle string
 properties, err := s.GetProperties(context.Background(), items, propertyOptions, &clientRequestHandle, "ns1")
-if err != nil {
+var opcErr *gopcxmlda.OpcResponseError
+if errors.As(err, &opcErr) {
+    log.Print(err) // e.g. a property an item lacks; the others are in the response
+} else if err != nil {
     log.Fatal(err)
 }
 for _, list := range properties.Response.PropertyList {
@@ -367,13 +401,20 @@ A SOAP fault is returned as `*SoapFaultError`, even if it has no faultcode. A re
 neither a SOAP fault nor the response element of the called operation, such as the login
 page of a proxy, is an error too, and nothing of it is returned.
 
-`*OpcResponseError` is returned if and only if the response has at least one error code
-(`E_...`), as the `ResultID` of an item or property or in an `<Errors>` element; the
-response is returned as well, with the values of the items that did not fail. `<Errors>`
-only adds texts: without `ReturnErrorText` (off by default in `Browse` and `GetProperties`)
-the error has no `Text`, but its `Items` still name what failed. A single property that an
-element doesn't have (`E_INVALIDPID`) is enough to make `Browse` or `GetProperties` return
-this error, so use `errors.As` to tell it from a failed call.
+`*OpcResponseError` is returned if and only if the response has at least one error code,
+as the `ResultID` of an item or property or in an `<Errors>` element; the response is
+returned as well, with the values of the items that did not fail. An error code is every
+`ResultID` whose local name (the part after a prefix) does not start with `S_`;
+the comparison is case-sensitive and ignores surrounding whitespace.
+
+`<Errors>` only adds texts: with `ReturnErrorText` false the error has no `Text`, but its
+`Items` still name what failed. It is false by default in `Browse` and `GetProperties`, and
+true in `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh`.
+
+`Browse`, `GetProperties`, `Read` and `SubscriptionPolledRefresh` routinely return this
+error next to a usable response, e.g. for an item that lacks an optional property
+(`E_INVALIDPID`) or for a write-only item (`E_WRITEONLY`). Use `errors.As` to tell it from
+a failed call.
 
 Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or `S_DATAQUEUEOVERFLOW`, with which
 the response is usable, produce no error: look for them in `ItemResults()`. If the response
