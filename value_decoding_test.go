@@ -557,15 +557,23 @@ func TestArrayElementWritesBackAsScalar(t *testing.T) {
 	}
 }
 
-// writeAndDecode sends value with the public Write and returns the content of the <Value>
-// element the server received, along with what the library's own decoder reads from it.
-func writeAndDecode(t *testing.T, value TValue) (string, TValue) {
+// writtenValue sends value with the public Write and returns the <Value> element the
+// server received.
+func writtenValue(t *testing.T, value TValue) string {
 	t.Helper()
 	body := writeRequestBody(t, []TItem{{ItemName: "Item1", Value: value}})
 	element := regexp.MustCompile(`<ns1:Value .*?</ns1:Value>`).FindString(body)
 	if element == "" {
 		t.Fatalf("no Value element in: %s", body)
 	}
+	return element
+}
+
+// writeAndDecode sends value with the public Write and returns the content of the <Value>
+// element the server received, along with what the library's own decoder reads from it.
+func writeAndDecode(t *testing.T, value TValue) (string, TValue) {
+	t.Helper()
+	element := writtenValue(t, value)
 	decoded, err := decodeValue(t, `<ns1:Value `+valueNamespaces+element[len(`<ns1:Value`):])
 	if err != nil {
 		t.Fatalf("decoding %s: %v", element, err)

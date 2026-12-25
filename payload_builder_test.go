@@ -442,6 +442,41 @@ func TestWriteNamedFloatLikeFloat(t *testing.T) {
 	}
 }
 
+// TestWriteWholeFloatAsInteger pins down that a whole float forced to an integer type is
+// written without an exponent, which the XML Schema integer types don't have (p. 23,
+// section 2.7.1).
+func TestWriteWholeFloatAsInteger(t *testing.T) {
+	type level float64
+	for _, typ := range []string{"byte", "short", "int", "long", "unsignedByte", "unsignedShort", "unsignedInt", "unsignedLong"} {
+		element := writtenValue(t, TValue{Type: typ, Value: 1e6})
+		if want := `<ns1:Value xsi:type="xsd:` + typ + `">1000000</ns1:Value>`; element != want {
+			t.Errorf("expected %s, got %s", want, element)
+		}
+	}
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Type: "int", Value: 1e6}, `>1000000<`},
+		{TValue{Type: "int", Value: float32(-2e6)}, `>-2000000<`},
+		{TValue{Type: "long", Value: 1e21}, `>1000000000000000000000<`},
+		{TValue{Type: "unsignedInt", Value: level(1e6)}, `>1000000<`},
+		{TValue{Type: "int", Value: big.NewFloat(1e6)}, `>1000000<`},
+		{TValue{Type: "ArrayOfInt", Value: []float64{1e6, -3}}, `<ns1:int>1000000</ns1:int><ns1:int>-3</ns1:int>`},
+		{TValue{Type: "ArrayOfUnsignedLong", Value: []interface{}{float32(1e7)}}, `<ns1:unsignedLong>10000000</ns1:unsignedLong>`},
+		// Other floats forced to an integer type are sent unchanged.
+		{TValue{Type: "int", Value: 1.5}, `>1.5<`},
+		{TValue{Type: "int", Value: 1234567.5}, `>1.2345675e+06<`},
+		{TValue{Type: "int", Value: math.Inf(1)}, `>INF<`},
+		{TValue{Type: "int", Value: math.NaN()}, `>NaN<`},
+		{TValue{Type: "int", Value: level(math.Inf(1))}, `>+Inf<`},
+	} {
+		if element := writtenValue(t, tc.value); !strings.Contains(element, tc.want) {
+			t.Errorf("%T(%v) as %s: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, element)
+		}
+	}
+}
+
 // TestWriteForcedTypeAcceptsOtherGoTypes pins down that Write only rejects values which
 // can't be rendered as the declared type at all. It doesn't check that the Go type matches
 // the type: callers rely on that to force one.
