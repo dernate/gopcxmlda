@@ -3,6 +3,7 @@ package gopcxmlda
 import (
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -67,7 +68,7 @@ func isNilElement(attrs []xml.Attr) bool {
 // Array values are handled by the decodeArrayOf function, whereas single values
 // are handled by the switch statement that handles the different types.
 // A null value (xsi:nil="true") is not decoded at all: Value stays nil. Otherwise an
-// empty number or boolean is an error.
+// empty number or boolean is an error, which only resultValue makes an exception to.
 func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	isNil := isNilElement(start.Attr)
 	typeAttr := findTypeAttr(start.Attr)
@@ -204,6 +205,39 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	return nil
 }
 
+// resultValue decodes the <Value> of an item or property into value. If failed is set, i.e.
+// the item has an error code, an empty number or boolean is no value, like xsi:nil="true",
+// instead of an error: the server has already said that there is no usable one. It is only
+// used while decoding, so that TValue needs no field for this.
+type resultValue struct {
+	value  *TValue
+	failed bool
+}
+
+func (r *resultValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	err := r.value.UnmarshalXML(d, start)
+	var empty emptyValueError
+	// An array with an empty element does have content, so it stays an error.
+	if r.failed && errors.As(err, &empty) && !strings.HasPrefix(r.value.Type, "ArrayOf") {
+		r.value.Value = nil
+		return nil
+	}
+	return err
+}
+
+// hasErrorCode reports whether attrs, those of an item or property, hold a ResultID that
+// ItemResult.Failed takes for an error code. An empty ResultID counts as none, as in
+// ItemResults. If there are several, the last one counts, as for encoding/xml.
+func hasErrorCode(attrs []xml.Attr) bool {
+	resultID := ""
+	for _, attr := range attrs {
+		if attr.Name.Local == "ResultID" {
+			resultID = attr.Value
+		}
+	}
+	return resultID != "" && ItemResult{ResultID: resultID}.Failed()
+}
+
 // Helper function to decode array values into a TValue struct.
 func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 	var tempSlice []interface{}
@@ -329,18 +363,31 @@ func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 	}
 }
 
+// emptyValueError is the error for a number or boolean without any content. It holds what
+// is empty.
+type emptyValueError string
+
+func (e emptyValueError) Error() string { return "gopcxmlda: empty " + string(e) }
+
 // decodeNumberOrBool decodes the element start into dst, a pointer to a bool, an integer
 // or a float, like encoding/xml does, except that empty content is an error: it is in the
 // lexical space of none of these types, and encoding/xml would turn it into 0 or false.
-// what names the value in that error.
+// what names the value in that error, which is an emptyValueError unless the element has
+// child elements.
 func decodeNumberOrBool(d *xml.Decoder, start *xml.StartElement, what string, dst interface{}) error {
-	var text string
-	if err := d.DecodeElement(&text, start); err != nil {
+	var content struct {
+		Text     string     `xml:",chardata"`
+		Children []struct{} `xml:",any"`
+	}
+	if err := d.DecodeElement(&content, start); err != nil {
 		return err
 	}
-	text = strings.TrimSpace(text)
+	text := strings.TrimSpace(content.Text)
+	if text == "" && len(content.Children) > 0 {
+		return fmt.Errorf("gopcxmlda: empty %s with child elements", what)
+	}
 	if text == "" {
-		return fmt.Errorf("gopcxmlda: empty %s", what)
+		return emptyValueError(what)
 	}
 	target := reflect.ValueOf(dst).Elem()
 	switch target.Kind() {
@@ -497,19 +544,30 @@ func (st *TStatus) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 }
 
 // UnmarshalXML decodes a TItem, reading its Timestamp attribute as an xsd:dateTime
-// (see xsdDateTime) instead of as strict RFC 3339. All other fields decode as declared
-// on TItem. An error names the item, so that it can be found in a large response.
+// (see xsdDateTime) instead of as strict RFC 3339, and its Value depending on its ResultID
+// (see resultValue). All other fields decode as declared on TItem. An error names the item, so that it can be found in a large response.
 func (i *TItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type plainItem TItem // same fields, without this method - avoids infinite recursion
 	aux := struct {
 		*plainItem
 		Timestamp xsdDateTime `xml:"Timestamp,attr"` // shadows plainItem.Timestamp
-	}{plainItem: (*plainItem)(i)}
+		Value     resultValue `xml:"Value"`          // shadows plainItem.Value
+	}{plainItem: (*plainItem)(i), Value: resultValue{&i.Value, hasErrorCode(start.Attr)}}
 	if err := d.DecodeElement(&aux, &start); err != nil {
 		return fmt.Errorf("gopcxmlda: %s: %w", describeItem(start.Attr), err)
 	}
 	i.Timestamp = time.Time(aux.Timestamp)
 	return nil
+}
+
+// UnmarshalXML decodes a TProperties, its Value depending on its ResultID (see resultValue).
+func (p *TProperties) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type plainProperties TProperties // same fields, without this method - avoids infinite recursion
+	aux := struct {
+		*plainProperties
+		Value resultValue `xml:"Value"` // shadows plainProperties.Value
+	}{(*plainProperties)(p), resultValue{&p.Value, hasErrorCode(start.Attr)}}
+	return d.DecodeElement(&aux, &start)
 }
 
 // describeItem names the item with the attributes attrs for an error message. It reads the
