@@ -651,7 +651,9 @@ func TestSubscriptionRequestsSendTheServerLocaleID(t *testing.T) {
 	var body []byte
 	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ = io.ReadAll(r.Body)
-		_, _ = w.Write([]byte(soapEnvelope("")))
+		action := strings.Trim(r.Header.Get("SOAPAction"), `"`)
+		operation := action[strings.LastIndex(action, "/")+1:]
+		_, _ = w.Write([]byte(soapEnvelope("<" + operation + "Response/>")))
 	})
 	defer ts.Close()
 	ctx := context.Background()
