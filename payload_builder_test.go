@@ -396,7 +396,6 @@ func TestWriteDecimalFromOtherGoTypes(t *testing.T) {
 		{Type: "decimal", Value: big.NewRat(1, 4)},
 		{Type: "decimal", Value: "1e6"},
 		{Type: "decimal", Value: "12,5"},
-		{Type: "decimal", Value: "12.50\n"},
 		{Type: "decimal", Value: ""},
 		{Type: "decimal", Value: true},
 		{Type: "ArrayOfDecimal", Value: []string{"1", "1e6"}},
@@ -415,6 +414,46 @@ func TestWriteDecimalFromOtherGoTypes(t *testing.T) {
 		}
 		if requests != 0 {
 			t.Errorf("%T(%v): expected nothing to be sent", value.Value, value.Value)
+		}
+	}
+}
+
+// TestWriteDecimalLexicalForms pins down that every form of an XML Schema decimal
+// (p. 23, section 2.7.1) is sent as given: digits may be missing before or after the
+// point, and surrounding whitespace is collapsed by the receiver.
+func TestWriteDecimalLexicalForms(t *testing.T) {
+	for _, text := range []string{".5", "5.", "+.5", "-5.", " 12.50 ", "\t12.50\n", "\r\n .5 \t"} {
+		for _, value := range []TValue{
+			{Type: "decimal", Value: text},
+			{Type: "ArrayOfDecimal", Value: []string{text}},
+			{Type: "ArrayOfDecimal", Value: []interface{}{text}},
+		} {
+			var sent struct {
+				Value struct {
+					Text     string   `xml:",chardata"`
+					Elements []string `xml:"decimal"`
+				} `xml:"Body>Write>ItemList>Items>Value"`
+			}
+			s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if err := xml.NewDecoder(r.Body).Decode(&sent); err != nil {
+					t.Errorf("decoding the request: %v", err)
+				}
+				_, _ = w.Write([]byte(soapEnvelope(`<WriteResponse/>`)))
+			})
+			crh, cih := "", []string(nil)
+			_, err := s.Write(context.Background(), []TItem{{ItemName: "Item1", Value: value}}, &crh, &cih, "ns1", nil)
+			ts.Close()
+			if err != nil {
+				t.Errorf("%s %q: %v", value.Type, text, err)
+				continue
+			}
+			got := sent.Value.Text
+			if value.Type == "ArrayOfDecimal" {
+				got = strings.Join(sent.Value.Elements, "|")
+			}
+			if got != text {
+				t.Errorf("%s: expected %q to be sent, got %q", value.Type, text, got)
+			}
 		}
 	}
 }

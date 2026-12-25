@@ -220,7 +220,8 @@ kept, so a `byte` element is written as `short`, `unsignedByte` as `unsignedShor
 null element makes `Write` return an error. Infinities and NaN can be written as `float`
 or `double`, but are an error for `decimal`, which has no such values. A `decimal` is sent
 in fixed-point notation; a value that doesn't come out as a plain decimal number, like the
-string `"1e6"` or a `*big.Rat` of 1/4, is an error too. A `time.Time` is sent as
+string `"1e6"` or a `*big.Rat` of 1/4, is an error too. A string may omit the digits before
+or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given. A `time.Time` is sent as
 `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
 with its zone.
 

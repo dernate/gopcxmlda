@@ -336,15 +336,20 @@ var integerTypes = map[string]bool{
 	"unsignedByte": true, "unsignedShort": true, "unsignedInt": true, "unsignedLong": true,
 }
 
-// decimalLiteral matches what formatXsdScalar sends as an xsd:decimal: an optional sign,
-// digits and an optional fraction.
-var decimalLiteral = regexp.MustCompile(`^[+-]?[0-9]+(\.[0-9]+)?$`)
+// decimalLiteral matches the lexical form of xsd:decimal without surrounding whitespace: an
+// optional sign and digits with an optional point, before or after which the digits may be
+// missing.
+var decimalLiteral = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$`)
+
+// xmlWhitespace are the characters XML Schema collapses around a decimal.
+const xmlWhitespace = " \t\r\n"
 
 // formatXsdScalar renders a single value in the lexical form of the XML Schema type typ.
-// For decimal, a result that is no decimal literal is an error, whatever the Go type.
+// For decimal, a result that is no decimal literal, apart from surrounding XML whitespace,
+// is an error, whatever the Go type. The text itself is returned unchanged.
 func formatXsdScalar(typ string, value interface{}) (string, error) {
 	text, err := formatXsdText(typ, value)
-	if err == nil && typ == "decimal" && !decimalLiteral.MatchString(text) {
+	if err == nil && typ == "decimal" && !decimalLiteral.MatchString(strings.Trim(text, xmlWhitespace)) {
 		return "", fmt.Errorf("%q can't be written as a decimal", text)
 	}
 	return text, err
