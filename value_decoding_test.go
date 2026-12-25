@@ -288,6 +288,8 @@ func FuzzValueUnmarshalXML(f *testing.F) {
 		`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfDouble"><ns1:double>1</ns1:double></Value>`,
 		`<Value ` + valueNamespaces + ` xsi:type="ns1:OPCQuality" QualityField="good"/>`,
 		`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfInt"><ns1:int>`,
+		`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfAnyType"><ns1:anyType xsi:nil="true"/></Value>`,
+		`<Value xsi:nil="true"><a>`,
 		`<Value xsi:type=":">x</Value>`,
 		`<Value type="a:b:c"></Value>`,
 		`<Value>`,
@@ -360,6 +362,51 @@ func TestValueDecodesArrayOfAnyType(t *testing.T) {
 
 	if _, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:ArrayOfAnyType"><ns1:anyType>1</ns1:anyType></Value>`); err == nil {
 		t.Fatal("expected an error for an ArrayOfAnyType element without xsi:type")
+	}
+}
+
+// TestValueDecodesNil covers the null values the specification announces with xsi:nil
+// (write-only items, items without a value yet, nillable ArrayOfAnyType elements): they
+// decode to a nil Value - neither an error nor a made-up zero value.
+func TestValueDecodesNil(t *testing.T) {
+	cases := []struct {
+		name, doc string
+		want      TValue
+	}{
+		{"untyped", `<Value ` + valueNamespaces + ` xsi:nil="true"/>`, TValue{}},
+		{"nil=1", `<Value ` + valueNamespaces + ` xsi:nil="1"></Value>`, TValue{}},
+		{"undeclared xsi prefix", `<Value xsi:nil="true"/>`, TValue{}},
+		{"int", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="true"/>`, TValue{Type: "int", Namespace: "xsd"}},
+		{"nil before type", `<Value ` + valueNamespaces + ` xsi:nil="true" xsi:type="xsd:boolean"/>`, TValue{Type: "boolean", Namespace: "xsd"}},
+		{"string", `<Value ` + valueNamespaces + ` xsi:type="xsd:string" xsi:nil="true"/>`, TValue{Type: "string", Namespace: "xsd"}},
+		{"dateTime", `<Value ` + valueNamespaces + ` xsi:type="xsd:dateTime" xsi:nil="true"/>`, TValue{Type: "dateTime", Namespace: "xsd"}},
+		{"array", `<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfInt" xsi:nil="true"/>`, TValue{Type: "ArrayOfInt", Namespace: "ns1"}},
+		{"xsi:type=xsi:nil", `<Value ` + valueNamespaces + ` xsi:type="xsi:nil"/>`, TValue{}},
+		{"nil=false", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="false">42</Value>`, TValue{Type: "int", Namespace: "xsd", Value: 42}},
+		{"nil=0", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="0">42</Value>`, TValue{Type: "int", Namespace: "xsd", Value: 42}},
+		{"ArrayOfAnyType elements", `<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfAnyType">` +
+			`<ns1:anyType xsi:type="xsd:int">1</ns1:anyType><ns1:anyType xsi:nil="true"/>` +
+			`<ns1:anyType xsi:type="xsd:int" xsi:nil="true"/><ns1:anyType xsi:type="xsd:string">a</ns1:anyType></Value>`,
+			TValue{Type: "ArrayOfAnyType", Namespace: "ns1", Value: []interface{}{1, nil, nil, "a"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := decodeValue(t, tc.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(v, tc.want) {
+				t.Fatalf("expected %#v, got %#v", tc.want, v)
+			}
+		})
+	}
+	for _, doc := range []string{
+		`<Value ` + valueNamespaces + `/>`,
+		`<Value ` + valueNamespaces + ` xsi:nil="false"/>`,
+	} {
+		if _, err := decodeValue(t, doc); err == nil {
+			t.Errorf("expected an error for a value with neither a type nor xsi:nil: %s", doc)
+		}
 	}
 }
 

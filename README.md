@@ -85,6 +85,11 @@ var ClientItemHandles []string
 readResponse, err := s.Read(context.Background(), items, ClientRequestHandle, ClientItemHandles, "ns1", options)
 ```
 
+An item's `Value.Value` is `nil` if the server returned no value for it or a null value
+(`xsi:nil="true"`), e.g. for a write-only item. Check for `nil` before using a type
+assertion that panics. The same applies to the values returned by `Subscribe`,
+`SubscriptionPolledRefresh`, `Browse` and `GetProperties`.
+
 #### Data freshness (MaxAge)
 A server may answer a `Read` from its cache. `MaxAge` is the mechanism the specification
 provides to bound how stale that value may be: a maximum age in milliseconds, where `0`

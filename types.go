@@ -155,6 +155,11 @@ type TItem struct {
 //	OPCQuality                                 TQuality
 //	ArrayOf... (incl. ArrayOfAnyType)          []interface{} of the element types
 //
+// Value is nil if the response has no <Value> element for the item, or if the server
+// sent a null value (xsi:nil="true"), e.g. for a write-only item (E_WRITEONLY) or for a
+// subscribed item that has no value yet. Type and Namespace are then only set if the
+// server named a type along with xsi:nil. Null elements of an ArrayOfAnyType are nil too.
+//
 // For values the server transmits in a substitute type (date/time as dateTime,
 // duration as string), TItem.ValueTypeQualifier names the intended type.
 type TValue struct {

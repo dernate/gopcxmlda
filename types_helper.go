@@ -36,14 +36,42 @@ func findTypeAttr(attrs []xml.Attr) *xml.Attr {
 	return fallback
 }
 
+// isNilElement reports whether attrs mark the element as null, i.e. carry xsi:nil with
+// the xsd:boolean value true. The attribute is located like xsi:type in findTypeAttr:
+// preferably in the xsi namespace, otherwise by its local name.
+func isNilElement(attrs []xml.Attr) bool {
+	var value string
+	found := false
+	for _, attr := range attrs {
+		if attr.Name.Local != "nil" {
+			continue
+		}
+		if attr.Name.Space == xsiNamespace {
+			value = attr.Value
+			break
+		}
+		if !found {
+			value, found = attr.Value, true
+		}
+	}
+	value = strings.TrimSpace(value)
+	return value == "true" || value == "1"
+}
+
 // UnmarshalXML Helper function to unmarshal XML into a TValue struct.
 // The tipping point for this function is the switch statement that handles
 // either single or array values.
 // Array values are handled by the decodeArrayOf function, whereas single values
 // are handled by the switch statement that handles the different types.
+// A null value (xsi:nil="true") is not decoded at all: Value stays nil.
 func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	isNil := isNilElement(start.Attr)
 	typeAttr := findTypeAttr(start.Attr)
 	if typeAttr == nil {
+		if isNil {
+			v.Type, v.Namespace, v.Value = "", "", nil
+			return d.Skip()
+		}
 		return fmt.Errorf("gopcxmlda: missing xsi:type attribute on <%s> element", start.Name.Local)
 	}
 	// xsi:type is a QName. It is usually prefixed ("xsd:int", "ns1:ArrayOfDouble"), but
@@ -57,8 +85,17 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	if local == "" || strings.Contains(local, ":") {
 		return fmt.Errorf("gopcxmlda: unexpected xsi:type attribute %q on <%s> element", typeAttr.Value, start.Name.Local)
 	}
+	if local == "nil" {
+		// The specification describes a null value as "its type will be xsi:nil", which a
+		// server may take literally: xsi:type="xsi:nil". That names no type.
+		prefix, local, isNil = "", "", true
+	}
 	v.Namespace = prefix
 	v.Type = local
+	if isNil {
+		v.Value = nil
+		return d.Skip()
+	}
 	switch v.Type {
 	case "string", "QName":
 		var data string
@@ -302,7 +339,8 @@ func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 //	</Value>
 //
 // Each element is decoded like a <Value> of its own, so Value becomes a []interface{}
-// holding the elements' decoded values - a nested array as a nested []interface{}.
+// holding the elements' decoded values - a nested array as a nested []interface{}, a
+// null element (xsi:nil="true") as nil.
 func (v *TValue) decodeArrayOfAnyType(d *xml.Decoder, start *xml.StartElement) error {
 	var values []interface{}
 	for {
