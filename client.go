@@ -386,11 +386,13 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 //	  	 var ClientRequestHandle string
 //	  	 var ClientItemHandles []string
 //			 response, err := s.Subscribe(context.Background(), items, &ClientRequestHandle, &ClientItemHandles, "", false, 0, map[string]interface{}{})
-//			 if err != nil {
-//				 log.Fatal(err)
-//			 } else {
-//				 // do something with the response-object TSubscribe
+//			 if response.Response.ServerSubHandle == "" {
+//				 log.Fatal("no subscription was created: ", err)
 //			 }
+//			 if err != nil {
+//				 log.Print(err) // some items were rejected, but the subscription exists
+//			 }
+//			 // do something with the response-object TSubscribe
 func (s *Server) Subscribe(ctx context.Context, items []TItem, ClientRequestHandle *string, ClientItemHandles *[]string,
 	namespace string, returnValuesOnReply bool, subscriptionPingRate uint,
 	options map[string]interface{}) (TSubscribe, error) {
@@ -460,13 +462,14 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // - ServerTime (TServerTime): The time the hold offset is added to, normally the ReplyTime of the previous response; see TServerTime.
 //
 // The request always has a WaitTime of 500 ms, which the server additionally waits after
-// the HoldTime while there are no changes, and ReturnAllItems false. With the zero
-// TServerTime{} the request has no HoldTime, and the server then ignores the WaitTime too:
-// calls in a loop are not slowed down by the server. The HTTP timeout
-// must therefore be longer than the hold offset plus 500 ms plus the network round trip,
-// or the call fails with a timeout. It is Server.Timeout (default 10 s) as of the first
-// request, when the Client is created, or the Timeout of a Client you supplied; a
-// deadline of ctx applies too.
+// the HoldTime while there are no changes, and ReturnAllItems false. The HTTP timeout must
+// therefore be longer than the hold offset plus 500 ms plus the network round trip, or the
+// call fails with a timeout. It is Server.Timeout (default 10 s) as of the first request,
+// when the Client is created, or the Timeout of a Client you supplied; a deadline of ctx
+// applies too.
+//
+// With the zero TServerTime{} the request has no HoldTime, and the server then ignores the
+// WaitTime too: calls in a loop are not slowed down by the server.
 //
 // Returns:
 // - TSubscriptionPolledRefresh: The response from the server containing the refreshed subscription details.

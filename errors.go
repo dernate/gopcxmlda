@@ -30,8 +30,10 @@ func (e *SoapFaultError) Error() string {
 //
 // It is returned if and only if the response has at least one error code, either as the
 // ResultID of an item, property list or property or as the ID of an <Errors> element.
-// It therefore doesn't depend on ReturnErrorText, without which a server sends no
-// <Errors>, and one failed item among many is enough: the others are still valid.
+// An error code is every ResultID whose local name does not start with "S_"
+// (case-sensitive, surrounding whitespace ignored). The error doesn't depend on
+// ReturnErrorText: with it false a server sends no <Errors>. One failed item among many is
+// enough: the others are still valid.
 // Success codes such as S_CLAMP, S_UNSUPPORTEDRATE or S_DATAQUEUEOVERFLOW, with
 // which the response is usable, are no error on their own; the response's ItemResults
 // lists them. If there is an error code as well, Errors and Items hold both kinds;
