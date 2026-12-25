@@ -384,3 +384,67 @@ func TestResponseWrite(t *testing.T) {
 	}
 	assertValue(t, "written item", got[0].Value, "ArrayOfInt", []interface{}{0, 0, 0})
 }
+
+// TestNilValuesKeepTheRestOfTheResponse checks end to end that a null value (xsi:nil)
+// is returned as such and doesn't discard the response it occurs in.
+func TestNilValuesKeepTheRestOfTheResponse(t *testing.T) {
+	const xsi = ` xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema"`
+	ctx := context.Background()
+
+	t.Run("Read of a write-only item", func(t *testing.T) {
+		s := bodyServer(t, `<ReadResponse`+xsi+`><RItemList>`+
+			`<Items ItemName="Plant/Power"><Value xsi:type="xsd:int">74</Value></Items>`+
+			`<Items ItemName="Plant/Command" ResultID="E_WRITEONLY"><Value xsi:nil="true"/></Items>`+
+			`</RItemList></ReadResponse>`)
+		crh, cih := "", []string(nil)
+		r, err := s.Read(ctx, []TItem{{ItemName: "Plant/Power"}, {ItemName: "Plant/Command"}}, &crh, &cih, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := r.Response.ItemList.Items
+		if len(items) != 2 {
+			t.Fatalf("expected 2 items, got %+v", items)
+		}
+		assertValue(t, "readable item", items[0].Value, "int", 74)
+		assertValue(t, "write-only item", items[1].Value, "", nil)
+		assertResultID(t, "write-only item", items[1].Error, "E_WRITEONLY")
+	})
+
+	t.Run("Subscribe to an item without a value yet", func(t *testing.T) {
+		s := bodyServer(t, `<SubscribeResponse`+xsi+` ServerSubHandle="sub1"><RItemList>`+
+			`<Items><ItemValue ItemName="Plant/Power"><Value xsi:nil="true"/></ItemValue></Items>`+
+			`</RItemList></SubscribeResponse>`)
+		crh, cih := "", []string(nil)
+		r, err := s.Subscribe(ctx, []TItem{{ItemName: "Plant/Power"}}, &crh, &cih, "", true, 1000, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Response.ServerSubHandle != "sub1" {
+			t.Errorf("expected ServerSubHandle sub1, got %q", r.Response.ServerSubHandle)
+		}
+		items := r.Response.ItemList.Items
+		if len(items) != 1 || items[0].ItemValue.ItemName != "Plant/Power" {
+			t.Fatalf("unexpected items: %+v", items)
+		}
+		assertValue(t, "subscribed item", items[0].ItemValue.Value, "", nil)
+	})
+
+	t.Run("GetProperties with a null property", func(t *testing.T) {
+		s := bodyServer(t, `<GetPropertiesResponse`+xsi+`><PropertyLists ItemName="Plant/Power">`+
+			`<Properties Name="value"><Value xsi:type="xsd:double" xsi:nil="true"/></Properties>`+
+			`<Properties Name="engineeringUnits"><Value xsi:type="xsd:string">kW</Value></Properties>`+
+			`</PropertyLists></GetPropertiesResponse>`)
+		crh := ""
+		r, err := s.GetProperties(ctx, []TItem{{ItemName: "Plant/Power"}},
+			TPropertyOptions{ReturnAllProperties: true, ReturnPropertyValues: true}, &crh, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lists := r.Response.PropertyList; len(lists) != 1 || len(lists[0].Properties) != 2 {
+			t.Fatalf("expected 1 list with 2 properties, got %+v", lists)
+		}
+		properties := r.Response.PropertyList[0].Properties
+		assertValue(t, "null property", properties[0].Value, "double", nil)
+		assertValue(t, "other property", properties[1].Value, "string", "kW")
+	})
+}
