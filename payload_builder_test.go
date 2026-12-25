@@ -411,3 +411,19 @@ func TestBuildBrowsePayloadOmitsEmptyBrowseFilter(t *testing.T) {
 		t.Fatalf("expected BrowseFilter=\"item\", got: %s", payload)
 	}
 }
+
+// TestBuildSubscribePayloadQualifiesItemListType pins down that the ItemList's xsi:type
+// is a QName in the OPC XML-DA namespace: the envelope declares no default namespace, so
+// an unprefixed name would be in no namespace and name no type (p. 90, WSDL).
+func TestBuildSubscribePayloadQualifiesItemListType(t *testing.T) {
+	crh := "crh1"
+	handles := []string{"h0"}
+	items := []TItem{{ItemName: "Item1"}}
+	payload, err := buildSubscribePayload("ns1", items, &crh, &handles, false, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, `<ns1:ItemList xsi:type="ns1:SubscribeRequestItemList" `) {
+		t.Fatalf("expected a qualified xsi:type on the ItemList, got: %s", payload)
+	}
+}
