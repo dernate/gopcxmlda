@@ -620,3 +620,51 @@ func TestTimeOptionIsSentAsUTCDateTime(t *testing.T) {
 		})
 	}
 }
+
+// TestSubscribeRangeErrorsNameTheirSource pins down that a value outside its range is
+// reported with the item or parameter it came from.
+func TestSubscribeRangeErrorsNameTheirSource(t *testing.T) {
+	cases := map[string]struct {
+		item     TItem
+		pingRate uint
+		want     []string
+	}{
+		"ping rate": {TItem{ItemName: "Plant/Power"}, math.MaxInt32 + 1, []string{"SubscriptionPingRate"}},
+		"sampling rate": {TItem{ItemName: "Plant/Power", RequestedSamplingRate: math.MaxInt32 + 1}, 0,
+			[]string{"RequestedSamplingRate", `"Plant/Power"`}},
+		"deadband": {TItem{ItemName: "Plant/Power", DeadBand: 100.5}, 0, []string{"DeadBand", `"Plant/Power"`}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := buildSubscribePayload("ns1", []TItem{tc.item}, &crh, &cih, false, tc.pingRate, nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("expected %q in: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// TestSubscribeAcceptsTheRangeLimits pins down that the limits themselves are valid.
+func TestSubscribeAcceptsTheRangeLimits(t *testing.T) {
+	crh, cih := "crh1", []string{"h0", "h1"}
+	items := []TItem{
+		{ItemName: "Item1", DeadBand: 100, RequestedSamplingRate: math.MaxInt32},
+		{ItemName: "Item2"},
+	}
+	payload, err := buildSubscribePayload("ns1", items, &crh, &cih, false, math.MaxInt32, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`SubscriptionPingRate="2147483647"`, `RequestedSamplingRate="2147483647"`,
+		`Deadband="100"`, `Deadband="0"`} {
+		if !strings.Contains(payload, want) {
+			t.Errorf("expected %s in: %s", want, payload)
+		}
+	}
+}

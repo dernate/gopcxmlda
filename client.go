@@ -329,6 +329,10 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 // - subscriptionPingRate: An unsigned integer representing the subscription ping rate.
 // - options: A map of additional options for the subscription. Server.LocaleID is sent along unless the map has a "LocaleID" of its own.
 //
+// subscriptionPingRate and each item's RequestedSamplingRate must not exceed
+// math.MaxInt32, and each item's DeadBand must be between 0 and 100 (percent); otherwise
+// an error is returned without contacting the server.
+//
 // Returns:
 // - TSubscribe: The subscription object.
 // - error: An error object if an error occurs.

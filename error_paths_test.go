@@ -162,6 +162,24 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 			return err
 		},
 	}
+	// Subscribe parameters outside the range of the specification.
+	for name, item := range map[string]TItem{
+		"sampling rate over xs:int": {ItemName: "A", RequestedSamplingRate: 3_000_000_000},
+		"deadband +Inf":             {ItemName: "A", DeadBand: math.Inf(1)},
+		"deadband -Inf":             {ItemName: "A", DeadBand: math.Inf(-1)},
+		"deadband NaN":              {ItemName: "A", DeadBand: math.NaN()},
+		"negative deadband":         {ItemName: "A", DeadBand: -5},
+		"deadband over 100":         {ItemName: "A", DeadBand: 150},
+	} {
+		cases["Subscribe "+name] = func() error {
+			_, err := s.Subscribe(ctx, []TItem{item}, crh(), noHandles(), "", false, 0, nil)
+			return err
+		}
+	}
+	cases["Subscribe ping rate over xs:int"] = func() error {
+		_, err := s.Subscribe(ctx, items, crh(), noHandles(), "", false, 4_000_000_000, nil)
+		return err
+	}
 	// Values that have no representation in their declared type.
 	number, now := 42, time.Now()
 	for name, value := range map[string]TValue{

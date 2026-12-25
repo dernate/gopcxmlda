@@ -477,8 +477,23 @@ func buildSubscribePayload(namespace string, items []TItem, ClientRequestHandle 
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
 		return "", err
 	}
+	// SubscriptionPingRate and RequestedSamplingRate are an xs:int, and the deadband is a
+	// percentage.
+	if subscriptionPingRate > math.MaxInt32 {
+		return "", fmt.Errorf("gopcxmlda: SubscriptionPingRate %d is out of range, must be at most %d milliseconds",
+			subscriptionPingRate, math.MaxInt32)
+	}
 	subscribeItems := make([]xmlSubscribeItem, len(items))
 	for i, item := range items {
+		if item.RequestedSamplingRate > math.MaxInt32 {
+			return "", fmt.Errorf("gopcxmlda: RequestedSamplingRate %d for item %q is out of range, must be at most %d milliseconds",
+				item.RequestedSamplingRate, item.ItemName, math.MaxInt32)
+		}
+		// Written this way round, the condition also rejects NaN.
+		if !(item.DeadBand >= 0 && item.DeadBand <= 100) {
+			return "", fmt.Errorf("gopcxmlda: DeadBand %v for item %q is out of range, must be between 0 and 100 percent",
+				item.DeadBand, item.ItemName)
+		}
 		subscribeItems[i] = xmlSubscribeItem{
 			XMLName: xml.Name{Local: namespace + ":Items"},
 			Type:    namespace + ":SubscribeRequestItem",
