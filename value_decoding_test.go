@@ -381,7 +381,6 @@ func TestValueDecodesNil(t *testing.T) {
 		{"string", `<Value ` + valueNamespaces + ` xsi:type="xsd:string" xsi:nil="true"/>`, TValue{Type: "string", Namespace: "xsd"}},
 		{"dateTime", `<Value ` + valueNamespaces + ` xsi:type="xsd:dateTime" xsi:nil="true"/>`, TValue{Type: "dateTime", Namespace: "xsd"}},
 		{"array", `<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfInt" xsi:nil="true"/>`, TValue{Type: "ArrayOfInt", Namespace: "ns1"}},
-		{"xsi:type=xsi:nil", `<Value ` + valueNamespaces + ` xsi:type="xsi:nil"/>`, TValue{}},
 		{"nil=false", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="false">42</Value>`, TValue{Type: "int", Namespace: "xsd", Value: 42}},
 		{"nil=0", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="0">42</Value>`, TValue{Type: "int", Namespace: "xsd", Value: 42}},
 		{"ArrayOfAnyType elements", `<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfAnyType">` +
@@ -406,6 +405,17 @@ func TestValueDecodesNil(t *testing.T) {
 	} {
 		if _, err := decodeValue(t, doc); err == nil {
 			t.Errorf("expected an error for a value with neither a type nor xsi:nil: %s", doc)
+		}
+	}
+	// Only the xsi:nil attribute marks a null value. A type that merely is called "nil" is
+	// an unknown type like any other, so that its content is not dropped silently.
+	for _, doc := range []string{
+		`<Value ` + valueNamespaces + ` xsi:type="xsi:nil"/>`,
+		`<Value ` + valueNamespaces + ` xsi:type="xsd:nil">5</Value>`,
+		`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfAnyType"><ns1:anyType xsi:type="nil">5</ns1:anyType></Value>`,
+	} {
+		if _, err := decodeValue(t, doc); err == nil {
+			t.Errorf("expected an error for the unknown type \"nil\": %s", doc)
 		}
 	}
 }

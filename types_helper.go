@@ -85,11 +85,6 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	if local == "" || strings.Contains(local, ":") {
 		return fmt.Errorf("gopcxmlda: unexpected xsi:type attribute %q on <%s> element", typeAttr.Value, start.Name.Local)
 	}
-	if local == "nil" {
-		// The specification describes a null value as "its type will be xsi:nil", which a
-		// server may take literally: xsi:type="xsi:nil". That names no type.
-		prefix, local, isNil = "", "", true
-	}
 	v.Namespace = prefix
 	v.Type = local
 	if isNil {
