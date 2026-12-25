@@ -375,6 +375,7 @@ func TestValueDecodesNil(t *testing.T) {
 	}{
 		{"untyped", `<Value ` + valueNamespaces + ` xsi:nil="true"/>`, TValue{}},
 		{"nil=1", `<Value ` + valueNamespaces + ` xsi:nil="1"></Value>`, TValue{}},
+		{"nil with whitespace", `<Value ` + valueNamespaces + ` xsi:nil=" true&#10;"/>`, TValue{}},
 		{"undeclared xsi prefix", `<Value xsi:nil="true"/>`, TValue{}},
 		{"int", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="true"/>`, TValue{Type: "int", Namespace: "xsd"}},
 		{"nil before type", `<Value ` + valueNamespaces + ` xsi:nil="true" xsi:type="xsd:boolean"/>`, TValue{Type: "boolean", Namespace: "xsd"}},
