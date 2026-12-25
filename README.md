@@ -442,7 +442,73 @@ the response is usable, produce no error: look for them in `ItemResults()`. If t
 has both, the error lists both, and `ItemResult.Failed()` tells them apart.
 
 A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fault with
-`E_NOSUBSCRIPTION`.
+`E_NOSUBSCRIPTION`, depending on the server. To detect both, check for the first with
+`errors.As`, and for the second with `errors.As` for a `*SoapFaultError` whose `FaultCode`
+matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
+
+## Limits and deliberate choices
+
+### Encoding of responses
+- A response has to be UTF-8, with or without a byte order mark, and its XML declaration,
+  if it has one, may name no other encoding than `UTF-8` (in any letter case). UTF-16,
+  ISO-8859-1, ISO-8859-15, Windows-1252, a declared `US-ASCII` or the spelling `UTF8` are
+  errors, as are Latin-1 bytes without a declaration: nothing is converted. The `charset`
+  of the HTTP `Content-Type` header is not evaluated.
+- For a server that answers in another encoding, set `Server.Client` to an `http.Client`
+  (with a `Timeout`, which then replaces `Server.Timeout`) whose `Transport` is a
+  `http.RoundTripper` that converts the response body to UTF-8 and changes the encoding
+  named in its XML declaration. Requests are always sent as UTF-8.
+
+### Values read
+- `decimal` is decoded into a `float64`, which keeps about 15 to 17 significant digits:
+  `922337203685477.5807` is read as `922337203685477.6`.
+- A `dateTime`, `date` or `time` without a zone is taken as UTC. A `date` is its midnight,
+  a `time` is on January 1st of year 0.
+- Some forms XML Schema does not allow are accepted. `float`, `double` and `decimal` take
+  digit separators (`1_000`), hexadecimal floats (`0x1p4`) and `Infinity`, `inf` and `nan`
+  in any letter case; `decimal` also takes exponents, `INF` and `NaN`, so it can be an
+  infinity or NaN. Booleans may also be `True`, `TRUE`, `T`, `t`, `False`, `FALSE`, `F` or
+  `f`.
+- A single value is not checked against the range of its declared type, only against that
+  of the Go type: `byte` 128 is read as `int16(128)`, `unsignedByte` 256 as `uint16(256)`,
+  `unsignedInt` 4294967296 as a `uint64` and, on 64-bit platforms, `int` 2147483648 as an
+  `int`. Such a value can't be written back in its type. Elements of `ArrayOfByte` and
+  `ArrayOfUnsignedByte` are checked. Those of `ArrayOfInt` and `ArrayOfUnsignedInt` are
+  `int` and `uint`, so they are only limited to 32 bits on 32-bit platforms.
+- `duration` and `QName` values are the text sent (a `duration` without surrounding
+  whitespace) and are not validated. No namespace prefix is resolved, neither in a `QName`
+  value nor in `xsi:type`: the latter's prefix is kept in `TValue.Namespace`, declared or
+  not, and the type is chosen by the local name alone. `SameResultID` and
+  `ItemResult.Failed` compare local names only, too.
+- A null element (`xsi:nil="true"`) is `""` in an `ArrayOfString` and `nil` in an
+  `ArrayOfAnyType`; in numeric, boolean and `dateTime` arrays it is an error.
+- The known types are those listed in the documentation of `TValue`. Any other one, e.g.
+  `integer`, `anyURI` or `ArrayOfQName`, discards the whole response, as does a `<Value>`
+  with neither `xsi:type` nor `xsi:nil="true"`, even an empty one.
+- Child elements inside a single value or an array element of a simple type are skipped
+  together with their text: the string `a<x>5</x>b` is read as `ab`.
+
+### What requests can't express
+- `Write` sends a `time.Time` with `Type: "date"` or `"time"`, and a `duration`, with that
+  `xsi:type`, not as the `dateTime` or `string` with a `ValueTypeQualifier` that the
+  specification describes (section 2.7.1).
+- `Read` can set `MaxAge` for the list and per item, but no `ReqType` and no list-level
+  `ItemPath`. `Subscribe` sets `DeadBand`, `RequestedSamplingRate` and `EnableBuffering`
+  per item only, not for the list, and has no `ReqType`, `MaxAge` or list-level
+  `ItemPath`.
+- `SubscriptionPolledRefresh` polls one `ServerSubHandle` per call, and its response is read
+  as a single `ItemList`.
+- `Browse` can't ask for single properties by name, only for all of them
+  (`ReturnAllProperties`); use `GetProperties` for that. `MoreElements` of its response is
+  the string as sent, e.g. `"true"` or `"1"`.
+
+### Responses, HTTP and logging
+- A `RevisedSamplingRate` of 0 in a `Subscribe` response can also mean that the server sent
+  none.
+- `SoapFaultError.Detail` is only the text directly inside `<detail>`. Child elements are
+  dropped with their text, so a detail made of elements alone leaves it empty or blank.
+- The errors the methods return are also written to the standard `log` package, including
+  item names and server texts. There is no switch for this library alone.
 
 ## Testing
 
