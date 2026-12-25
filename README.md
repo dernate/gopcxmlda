@@ -137,6 +137,9 @@ var ClientItemHandles []string
 writeResponse, err := s.Write(context.Background(), items, ClientRequestHandle, ClientItemHandles, "ns1", options)
 ```
 
+If the server addresses items by path and name, set `ItemPath` as well; like `Read`,
+`Write` sends it along with `ItemName`.
+
 `Value.Value` must not be `nil`, even if `Value.Type` is set: `Write` then returns an
 error without contacting the server. Keep this in mind when writing back values from a
 `Read`, which are `nil` for null values.
