@@ -83,14 +83,14 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	// xsi:type is a QName. It is usually prefixed ("xsd:int", "ns1:ArrayOfDouble"), but
 	// may also be unprefixed when the type is in the default namespace - the form the
 	// specification's own examples use (xsi:type="ArrayOfInt"). Namespace then stays
-	// empty. Whitespace around a QName is not part of it (its whitespace facet in XML Schema
-	// Part 2 is "collapse"), whitespace inside makes it invalid.
+	// empty. Whitespace around a QName is not part of it: its whitespace facet in XML Schema
+	// Part 2 is "collapse".
 	qname := strings.Trim(typeAttr.Value, xmlWhitespace)
 	prefix, local, hasPrefix := strings.Cut(qname, ":")
 	if !hasPrefix {
 		prefix, local = "", qname
 	}
-	if local == "" || strings.Contains(local, ":") || strings.ContainsAny(qname, xmlWhitespace) {
+	if local == "" || strings.Contains(local, ":") {
 		return fmt.Errorf("gopcxmlda: unexpected xsi:type attribute %q on <%s> element", typeAttr.Value, start.Name.Local)
 	}
 	v.Namespace = prefix
