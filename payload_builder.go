@@ -323,11 +323,17 @@ func writeTypeQName(namespace, typ string) string {
 
 // formatXsdScalar renders a single value in the lexical form of the XML Schema type typ.
 // fmt's %v is right for most types but not for these: time.Time would come out as
-// "2006-01-02 15:04:05 +0000 UTC" instead of an xsd:dateTime, infinities as "+Inf"
-// instead of "INF", and a []byte (base64Binary) as a list of numbers.
+// "2006-01-02 15:04:05 +0000 UTC" instead of an xsd:dateTime, xsd:date or xsd:time,
+// infinities as "+Inf" instead of "INF", and a []byte (base64Binary) as a list of numbers.
 func formatXsdScalar(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
+		switch typ {
+		case "date":
+			return v.Format("2006-01-02Z07:00"), nil
+		case "time":
+			return v.Format("15:04:05.999999999Z07:00"), nil
+		}
 		return v.Format(time.RFC3339Nano), nil
 	case float32:
 		return formatXsdFloat(typ, float64(v), 32)
