@@ -938,3 +938,149 @@ func TestValueIntegersAreDecimal(t *testing.T) {
 		})
 	}
 }
+
+// TestEndOfDayIsNextMidnight checks that 24:00:00, which XML Schema Part 2 allows for the
+// end of a day, is read as the first instant of the following day wherever a dateTime
+// occurs, and exactly like the usual form of that instant.
+func TestEndOfDayIsNextMidnight(t *testing.T) {
+	// time.Parse uses time.Local for an offset that is in effect there. Its change to
+	// summer time on 2026-03-29 must not shift the result.
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Logf("no time zone database, testing without a change of the local offset: %v", err)
+	} else {
+		local := time.Local
+		time.Local = berlin
+		defer func() { time.Local = local }()
+	}
+
+	for _, tc := range []struct{ text, same string }{
+		{"2026-03-01T24:00:00Z", "2026-03-02T00:00:00Z"},
+		{"2026-03-01T24:00:00", "2026-03-02T00:00:00"},
+		{"2026-03-01T24:00:00.0Z", "2026-03-02T00:00:00Z"},
+		{"2026-03-01T24:00:00.000", "2026-03-02T00:00:00"},
+		{"2026-03-01T24:00:00.000000000000-05:30", "2026-03-02T00:00:00-05:30"},
+		{" 2026-03-01T24:00:00Z ", "2026-03-02T00:00:00Z"},
+		{"2024-02-28T24:00:00Z", "2024-02-29T00:00:00Z"},
+		{"2024-02-29T24:00:00Z", "2024-03-01T00:00:00Z"},
+		{"2026-02-28T24:00:00Z", "2026-03-01T00:00:00Z"},
+		{"2026-04-30T24:00:00Z", "2026-05-01T00:00:00Z"},
+		{"2026-12-31T24:00:00+01:00", "2027-01-01T00:00:00+01:00"},
+		{"2026-03-29T24:00:00+01:00", "2026-03-30T00:00:00+01:00"},
+		{"2026-03-29T24:00:00+02:00", "2026-03-30T00:00:00+02:00"},
+		{"2026-10-25T24:00:00+02:00", "2026-10-26T00:00:00+02:00"},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			read := func(text string) []time.Time {
+				t.Helper()
+				var r TRead
+				doc := soapEnvelope(`<ReadResponse ` + valueNamespaces + `><ReadResult ReplyTime="` + text + `" RcvTime="` + text + `"/><RItemList>` +
+					`<Items Timestamp="` + text + `"><Value xsi:type="xsd:dateTime">` + text + `</Value></Items>` +
+					`<Items><Value xsi:type="ns1:ArrayOfDateTime"><dateTime>` + text + `</dateTime></Value></Items>` +
+					`</RItemList></ReadResponse>`)
+				if err := xml.Unmarshal([]byte(doc), &r); err != nil {
+					t.Fatal(err)
+				}
+				items := r.Response.ItemList.Items
+				return []time.Time{r.Response.Result.ReplyTime, r.Response.Result.ReceiveTime, items[0].Timestamp,
+					items[0].Value.Value.(time.Time), items[1].Value.Value.([]interface{})[0].(time.Time)}
+			}
+			want := read(tc.same)
+			for i, got := range read(tc.text) {
+				if !got.Equal(want[i]) || got.Format(time.RFC3339Nano) != want[i].Format(time.RFC3339Nano) {
+					t.Errorf("time %d: expected %v, got %v", i, want[i], got)
+				}
+			}
+		})
+	}
+
+	t.Run("last day of year 9999", func(t *testing.T) {
+		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:dateTime">9999-12-31T24:00:00Z</Value>`)
+		if want := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC); err != nil || !isEqualTime(v.Value, want) {
+			t.Errorf("expected %v, got %v, %v", want, v.Value, err)
+		}
+	})
+
+	// A time has no day, so there it is the same as 00:00:00.
+	for text, same := range map[string]string{
+		"24:00:00": "00:00:00", "24:00:00Z": "00:00:00Z", "24:00:00.000+02:00": "00:00:00+02:00",
+	} {
+		t.Run("time/"+text, func(t *testing.T) {
+			got, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:time">`+text+`</Value>`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:time">`+same+`</Value>`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !isEqualTime(got.Value, want.Value) || got.Value.(time.Time).Year() != 0 {
+				t.Errorf("expected %v, got %v", want.Value, got.Value)
+			}
+		})
+	}
+}
+
+// TestDateTimeForms pins down which other forms of dateTime, date and time are accepted,
+// next to TestEndOfDayIsNextMidnight.
+func TestDateTimeForms(t *testing.T) {
+	zone := time.FixedZone("", -(3*3600 + 1800))
+	for _, tc := range []struct {
+		typ, text string
+		want      time.Time // zero if the text is invalid
+	}{
+		{"dateTime", "2026-03-01T00:00:00Z", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)},
+		{"dateTime", "2026-03-01T23:59:59Z", time.Date(2026, 3, 1, 23, 59, 59, 0, time.UTC)},
+		{"dateTime", "2026-03-01T23:59:59.999999999", time.Date(2026, 3, 1, 23, 59, 59, 999999999, time.UTC)},
+		{"dateTime", "2026-03-01T12:24:00Z", time.Date(2026, 3, 1, 12, 24, 0, 0, time.UTC)},
+		{"dateTime", "2026-03-01T00:24:00", time.Date(2026, 3, 1, 0, 24, 0, 0, time.UTC)},
+		{"dateTime", "2026-03-24T00:00:00-03:30", time.Date(2026, 3, 24, 0, 0, 0, 0, zone)},
+		{"dateTime", "2024-02-29T00:00:00.000Z", time.Date(2024, 2, 29, 0, 0, 0, 0, time.UTC)},
+		{"date", "2026-03-24", time.Date(2026, 3, 24, 0, 0, 0, 0, time.UTC)},
+		{"date", "2026-03-24-03:30", time.Date(2026, 3, 24, 0, 0, 0, 0, zone)},
+		{"time", "00:00:00", time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"time", "23:59:59.5-03:30", time.Date(0, 1, 1, 23, 59, 59, 5e8, zone)},
+		{"time", "00:24:00Z", time.Date(0, 1, 1, 0, 24, 0, 0, time.UTC)},
+
+		{typ: "dateTime", text: "2026-03-01T24:00:01Z"},
+		{typ: "dateTime", text: "2026-03-01T24:01:00Z"},
+		{typ: "dateTime", text: "2026-03-01T24:00:00.5Z"},
+		{typ: "dateTime", text: "2026-03-01T24:00:00.05"},
+		{typ: "dateTime", text: "2026-03-01T24:00:00.0.5"},
+		{typ: "dateTime", text: "2026-03-01T24:00:00."},
+		{typ: "dateTime", text: "2026-03-01T24:00:00,0"},
+		{typ: "dateTime", text: "2026-03-01T25:00:00Z"},
+		{typ: "dateTime", text: "2026-02-30T24:00:00Z"},
+		{typ: "dateTime", text: "2026-13-01T24:00:00Z"},
+		{typ: "dateTime", text: "2026-03-01T24:00:00+1:00"},
+		{typ: "dateTime", text: "2026-03-01T24:00:00+99:00"},
+		{typ: "dateTime", text: "2026-03-01T24:00:00T24:00:00"},
+		{typ: "dateTime", text: "2026-03-01 24:00:00"},
+		{typ: "dateTime", text: "2026-03-01T24:00"},
+		{typ: "dateTime", text: "24:00:00"},
+		{typ: "dateTime", text: ""},
+		{typ: "date", text: "24:00:00"},
+		{typ: "date", text: "2026-03-01T24:00:00"},
+		{typ: "time", text: "24:00:01"},
+		{typ: "time", text: "24:01:00"},
+		{typ: "time", text: "24:00:00.5"},
+		{typ: "time", text: "24:00:00.0.5"},
+		{typ: "time", text: "25:00:00"},
+		{typ: "time", text: "2026-03-01T24:00:00"},
+		{typ: "time", text: "T24:00:00"},
+	} {
+		t.Run(tc.typ+"/"+tc.text, func(t *testing.T) {
+			v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:`+tc.typ+`">`+tc.text+`</Value>`)
+			if tc.want.IsZero() {
+				// The error quotes the text as sent.
+				if err == nil || !strings.Contains(err.Error(), strconv.Quote(tc.text)+" is not a valid xsd:"+tc.typ) {
+					t.Errorf("expected an error quoting the text, got %v, %v", v.Value, err)
+				}
+				return
+			}
+			if err != nil || !isEqualTime(v.Value, tc.want) {
+				t.Errorf("expected %v, got %v, %v", tc.want, v.Value, err)
+			}
+		})
+	}
+}
