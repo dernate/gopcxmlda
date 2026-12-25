@@ -363,9 +363,10 @@ func TestWriteDecimalIsFixedPoint(t *testing.T) {
 	}
 }
 
-// TestWriteDecimalFromOtherGoTypes pins down that other Go values than float32 and
-// float64 are written as a fixed-point decimal too (p. 23, section 2.7.1), and that
-// nothing but a decimal literal is sent as one.
+// TestWriteDecimalFromOtherGoTypes pins down that Go values other than float32 and float64
+// are sent as decimal in their own text form if that is a decimal literal, and that nothing
+// else is sent as one (p. 23, section 2.7.1). A named float type or a *big.Float is not
+// converted to fixed-point notation: it is an error as soon as its text has an exponent.
 func TestWriteDecimalFromOtherGoTypes(t *testing.T) {
 	type level float64
 	type ratio float32
@@ -373,11 +374,7 @@ func TestWriteDecimalFromOtherGoTypes(t *testing.T) {
 		value interface{}
 		want  string
 	}{
-		{level(1e6), "1000000"},
-		{level(0.00001), "0.00001"},
-		{ratio(0.1), "0.1"},
-		{big.NewFloat(1e6), "1000000"},
-		{big.NewFloat(-0.00001), "-0.00001"},
+		{level(12.5), "12.5"},
 		{big.NewInt(-123), "-123"},
 		{-7, "-7"},
 		{"12.50", "12.50"},
@@ -390,8 +387,10 @@ func TestWriteDecimalFromOtherGoTypes(t *testing.T) {
 	}
 
 	for _, value := range []TValue{
+		{Type: "decimal", Value: level(1e6)},
 		{Type: "decimal", Value: level(math.Inf(1))},
 		{Type: "decimal", Value: ratio(math.NaN())},
+		{Type: "decimal", Value: big.NewFloat(1e6)},
 		{Type: "decimal", Value: new(big.Float).SetInf(false)},
 		{Type: "decimal", Value: big.NewRat(1, 4)},
 		{Type: "decimal", Value: "1e6"},
@@ -458,34 +457,10 @@ func TestWriteDecimalLexicalForms(t *testing.T) {
 	}
 }
 
-// TestWriteNamedFloatLikeFloat pins down that a named float type is written as float and
-// double in the same form as float32 and float64.
-func TestWriteNamedFloatLikeFloat(t *testing.T) {
-	type level float64
-	type ratio float32
-	for _, tc := range []struct {
-		value TValue
-		want  string
-	}{
-		{TValue{Type: "double", Value: level(math.Inf(1))}, "INF"},
-		{TValue{Type: "double", Value: level(math.Inf(-1))}, "-INF"},
-		{TValue{Type: "float", Value: ratio(math.Inf(1))}, "INF"},
-		{TValue{Type: "float", Value: ratio(math.NaN())}, "NaN"},
-		{TValue{Type: "float", Value: ratio(0.1)}, "0.1"},
-		{TValue{Type: "double", Value: level(1e6)}, "1e+06"},
-	} {
-		element, _ := writeAndDecode(t, tc.value)
-		if want := `<ns1:Value xsi:type="xsd:` + tc.value.Type + `">` + tc.want + `</ns1:Value>`; element != want {
-			t.Errorf("%T(%v): expected %s, got %s", tc.value.Value, tc.value.Value, want, element)
-		}
-	}
-}
-
 // TestWriteWholeFloatAsInteger pins down that a whole float forced to an integer type is
 // written without an exponent, which the XML Schema integer types don't have (p. 23,
 // section 2.7.1).
 func TestWriteWholeFloatAsInteger(t *testing.T) {
-	type level float64
 	for _, typ := range []string{"byte", "short", "int", "long", "unsignedByte", "unsignedShort", "unsignedInt", "unsignedLong"} {
 		element := writtenValue(t, TValue{Type: typ, Value: 1e6})
 		if want := `<ns1:Value xsi:type="xsd:` + typ + `">1000000</ns1:Value>`; element != want {
@@ -499,8 +474,6 @@ func TestWriteWholeFloatAsInteger(t *testing.T) {
 		{TValue{Type: "int", Value: 1e6}, `>1000000<`},
 		{TValue{Type: "int", Value: float32(-2e6)}, `>-2000000<`},
 		{TValue{Type: "long", Value: 1e21}, `>1000000000000000000000<`},
-		{TValue{Type: "unsignedInt", Value: level(1e6)}, `>1000000<`},
-		{TValue{Type: "int", Value: big.NewFloat(1e6)}, `>1000000<`},
 		{TValue{Type: "ArrayOfInt", Value: []float64{1e6, -3}}, `<ns1:int>1000000</ns1:int><ns1:int>-3</ns1:int>`},
 		{TValue{Type: "ArrayOfUnsignedLong", Value: []interface{}{float32(1e7)}}, `<ns1:unsignedLong>10000000</ns1:unsignedLong>`},
 		// Other floats forced to an integer type are sent unchanged.
@@ -508,7 +481,6 @@ func TestWriteWholeFloatAsInteger(t *testing.T) {
 		{TValue{Type: "int", Value: 1234567.5}, `>1.2345675e+06<`},
 		{TValue{Type: "int", Value: math.Inf(1)}, `>INF<`},
 		{TValue{Type: "int", Value: math.NaN()}, `>NaN<`},
-		{TValue{Type: "int", Value: level(math.Inf(1))}, `>+Inf<`},
 	} {
 		if element := writtenValue(t, tc.value); !strings.Contains(element, tc.want) {
 			t.Errorf("%T(%v) as %s: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, element)

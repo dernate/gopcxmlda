@@ -218,9 +218,10 @@ kept, so a `byte` element is written as `short`, `unsignedByte` as `unsignedShor
 `unsignedInt` as `unsignedLong`, `decimal` as `double`, `date` and `time` as `dateTime`,
 `duration` and `QName` as `string`, and a nested array as a nested `ArrayOfAnyType`; a
 null element makes `Write` return an error. Infinities and NaN can be written as `float`
-or `double`, but are an error for `decimal`, which has no such values. A `decimal` is sent
-in fixed-point notation; a value that doesn't come out as a plain decimal number, like the
-string `"1e6"` or a `*big.Rat` of 1/4, is an error too. A string may omit the digits before
+or `double`, but are an error for `decimal`, which has no such values. A `float32` or
+`float64` is sent as `decimal` in fixed-point notation; any other value has to come out as
+a plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named
+float type holding 1e6 is an error too. A string may omit the digits before
 or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given. A `time.Time` is sent as
 `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
 with its zone.
