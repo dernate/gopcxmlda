@@ -63,9 +63,14 @@ type TStatus struct {
 	StatusInfo string `xml:"StatusInfo"`
 	VendorInfo string `xml:"VendorInfo"`
 	// SupportedLocaleIDs and SupportedInterfaceVersions may occur several times in a
-	// response; each field holds only the last one.
+	// response; each field holds only the last one. Use SupportedLocaleIDList and
+	// SupportedInterfaceVersionList to get all of them.
 	SupportedLocaleIDs         string `xml:"SupportedLocaleIDs"`
 	SupportedInterfaceVersions string `xml:"SupportedInterfaceVersions"`
+	// SupportedLocaleIDList and SupportedInterfaceVersionList hold all entries in the
+	// order of the response; nil if there is none.
+	SupportedLocaleIDList         []string `xml:"-"`
+	SupportedInterfaceVersionList []string `xml:"-"`
 }
 
 // TRead represents the structure for reading values from the server.
