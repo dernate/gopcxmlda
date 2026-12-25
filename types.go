@@ -392,9 +392,10 @@ type OpcErrors struct {
 //
 // Set ServerTime to the server's time, normally Result.ReplyTime of the previous
 // Subscribe or SubscriptionPolledRefresh response. With UseClientTime the client's clock
-// is used instead and ServerTime is ignored, which needs the two clocks to agree. The
-// zero TServerTime{} yields a HoldTime in the year 1: long past, so the server does not
-// hold the request back and only the WaitTime applies.
+// is used instead and ServerTime is ignored, which needs the two clocks to agree. With
+// the zero TServerTime{} no HoldTime is sent. The specification says for that case: "If
+// HoldTime is missing, then WaitTime is ignored", so the server is not asked to hold the
+// request back or to wait for changes.
 type TServerTime struct {
 	ServerTime    time.Time
 	UseClientTime bool
