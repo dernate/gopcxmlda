@@ -3,6 +3,7 @@ package gopcxmlda
 import (
 	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"math"
 	"math/big"
@@ -463,9 +464,16 @@ func TestWriteDecimalLexicalForms(t *testing.T) {
 // written without an exponent, which the XML Schema integer types don't have (p. 23,
 // section 2.7.1).
 func TestWriteWholeFloatAsInteger(t *testing.T) {
-	for _, typ := range []string{"byte", "short", "int", "long", "unsignedByte", "unsignedShort", "unsignedInt", "unsignedLong"} {
+	for _, typ := range []string{"int", "long", "unsignedInt", "unsignedLong"} {
 		element := writtenValue(t, TValue{Type: typ, Value: 1e6})
 		if want := `<ns1:Value xsi:type="xsd:` + typ + `">1000000</ns1:Value>`; element != want {
+			t.Errorf("expected %s, got %s", want, element)
+		}
+	}
+	// 1e6 is out of range for the 8- and 16-bit types.
+	for _, typ := range []string{"byte", "short", "unsignedByte", "unsignedShort"} {
+		element := writtenValue(t, TValue{Type: typ, Value: 1e2})
+		if want := `<ns1:Value xsi:type="xsd:` + typ + `">100</ns1:Value>`; element != want {
 			t.Errorf("expected %s, got %s", want, element)
 		}
 	}
@@ -475,7 +483,7 @@ func TestWriteWholeFloatAsInteger(t *testing.T) {
 	}{
 		{TValue{Type: "int", Value: 1e6}, `>1000000<`},
 		{TValue{Type: "int", Value: float32(-2e6)}, `>-2000000<`},
-		{TValue{Type: "long", Value: 1e21}, `>1000000000000000000000<`},
+		{TValue{Type: "long", Value: 1e18}, `>1000000000000000000<`},
 		{TValue{Type: "ArrayOfInt", Value: []float64{1e6, -3}}, `<ns1:int>1000000</ns1:int><ns1:int>-3</ns1:int>`},
 		{TValue{Type: "ArrayOfUnsignedLong", Value: []interface{}{float32(1e7)}}, `<ns1:unsignedLong>10000000</ns1:unsignedLong>`},
 		// Other floats forced to an integer type are sent unchanged.
@@ -1099,5 +1107,131 @@ func TestWriteRangeCheckGoesOnAfterAnUnknownElement(t *testing.T) {
 		Type: "ArrayOfAnyType", Value: []interface{}{unsupported{}, int(tooBig)}}}}, &crh, &cih, "", nil)
 	if err == nil || !strings.Contains(err.Error(), "element 1") || !strings.Contains(err.Error(), "out of range for int ") {
 		t.Errorf("expected element 1 to be out of range, got: %v", err)
+	}
+}
+
+// TestWriteRejectsIntegersOutsideTheirType pins down the ranges of all eight integer types
+// (p. 23, section 2.7.1), for a single value and for an array element.
+func TestWriteRejectsIntegersOutsideTheirType(t *testing.T) {
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("server contacted despite a value out of range")
+	})
+	defer ts.Close()
+
+	beyondUint64 := new(big.Int).Lsh(big.NewInt(1), 64)
+	belowInt64 := new(big.Int).Sub(big.NewInt(math.MinInt64), big.NewInt(1))
+	cases := []struct {
+		typ, arrayType string // arrayType is empty where the specification defines none
+		limits         string
+		values         []interface{} // one beyond each limit, and other shapes of numbers
+	}{
+		{"byte", "ArrayOfByte", "(-128 to 127)", []interface{}{-129, 128, uint8(128), 128.0, float32(-129), big.NewInt(128)}},
+		{"unsignedByte", "", "(0 to 255)", []interface{}{-1, 256, int8(-1), 256.0}},
+		{"short", "ArrayOfShort", "(-32768 to 32767)", []interface{}{-32769, 32768, uint16(32768)}},
+		{"unsignedShort", "ArrayOfUnsignedShort", "(0 to 65535)", []interface{}{-1, 65536, int16(-1)}},
+		{"int", "ArrayOfInt", "(-2147483648 to 2147483647)",
+			[]interface{}{int64(math.MinInt32) - 1, int64(math.MaxInt32) + 1}},
+		{"unsignedInt", "ArrayOfUnsignedInt", "(0 to 4294967295)",
+			[]interface{}{-1, int64(math.MaxUint32) + 1}},
+		{"long", "ArrayOfLong", "(-9223372036854775808 to 9223372036854775807)",
+			[]interface{}{uint64(math.MaxInt64) + 1, belowInt64, float64(math.MaxInt64), 1e21}},
+		{"unsignedLong", "ArrayOfUnsignedLong", "(0 to 18446744073709551615)",
+			[]interface{}{-1, int64(math.MinInt64), beyondUint64, float64(math.MaxUint64)}},
+	}
+	for _, tc := range cases {
+		for _, value := range tc.values {
+			values := map[string]TValue{"scalar": {Type: tc.typ, Value: value}}
+			if tc.arrayType != "" {
+				values["element"] = TValue{Type: tc.arrayType, Value: []interface{}{0, value}}
+			}
+			for shape, written := range values {
+				t.Run(fmt.Sprintf("%s %s %T(%v)", tc.typ, shape, value, value), func(t *testing.T) {
+					crh, cih := "", []string(nil)
+					items := []TItem{{ItemName: "Plant/Small", Value: TValue{Value: 1}}, {ItemName: "Plant/Counter", Value: written}}
+					_, err := s.Write(context.Background(), items, &crh, &cih, "", nil)
+					if err == nil {
+						t.Fatal("expected an error")
+					}
+					want := []string{`"Plant/Counter"`, " is out of range for " + tc.typ + " " + tc.limits}
+					if shape == "element" {
+						want = append(want, "element 1")
+					}
+					for _, part := range want {
+						if !strings.Contains(err.Error(), part) {
+							t.Errorf("expected %q in the error: %v", part, err)
+						}
+					}
+					hint := tc.typ == "int" || tc.typ == "unsignedInt"
+					if got := strings.Contains(err.Error(), "pass it as int64 or uint64"); got != hint {
+						t.Errorf("expected the hint to use int64 or uint64: %t, got: %v", hint, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestWriteSendsIntegersAtTheLimitsOfTheirType pins down that the limits of every integer
+// type, inferred or set, are sent as they are.
+func TestWriteSendsIntegersAtTheLimitsOfTheirType(t *testing.T) {
+	scalar := func(typ, text string) string { return `xsi:type="xsd:` + typ + `">` + text + `<` }
+	array := func(typ, low, high string) string {
+		return `<ns1:` + typ + `>` + low + `</ns1:` + typ + `><ns1:` + typ + `>` + high + `</ns1:` + typ + `>`
+	}
+	cases := []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Value: int8(math.MinInt8)}, scalar("byte", "-128")},
+		{TValue{Value: int8(math.MaxInt8)}, scalar("byte", "127")},
+		{TValue{Value: uint8(math.MaxUint8)}, scalar("unsignedByte", "255")},
+		{TValue{Value: int16(math.MinInt16)}, scalar("short", "-32768")},
+		{TValue{Value: uint16(math.MaxUint16)}, scalar("unsignedShort", "65535")},
+		{TValue{Value: int64(math.MinInt64)}, scalar("long", "-9223372036854775808")},
+		{TValue{Value: uint64(math.MaxUint64)}, scalar("unsignedLong", "18446744073709551615")},
+		{TValue{Value: []int8{math.MinInt8, math.MaxInt8}}, array("byte", "-128", "127")},
+		{TValue{Value: []int16{math.MinInt16, math.MaxInt16}}, array("short", "-32768", "32767")},
+		{TValue{Value: []uint16{0, math.MaxUint16}}, array("unsignedShort", "0", "65535")},
+		{TValue{Value: []int64{math.MinInt64, math.MaxInt64}},
+			array("long", "-9223372036854775808", "9223372036854775807")},
+		{TValue{Value: []uint64{0, math.MaxUint64}}, array("unsignedLong", "0", "18446744073709551615")},
+	}
+	for _, limits := range []struct {
+		typ, arrayType string
+		low, high      interface{}
+		lowText        string
+		highText       string
+	}{
+		{"byte", "ArrayOfByte", -128, 127, "-128", "127"},
+		{"unsignedByte", "", 0, 255, "0", "255"},
+		{"short", "ArrayOfShort", -32768, 32767, "-32768", "32767"},
+		{"unsignedShort", "ArrayOfUnsignedShort", 0, 65535, "0", "65535"},
+		{"int", "ArrayOfInt", int64(math.MinInt32), int64(math.MaxInt32), "-2147483648", "2147483647"},
+		{"unsignedInt", "ArrayOfUnsignedInt", 0, int64(math.MaxUint32), "0", "4294967295"},
+		{"long", "ArrayOfLong", int64(math.MinInt64), uint64(math.MaxInt64),
+			"-9223372036854775808", "9223372036854775807"},
+		{"unsignedLong", "ArrayOfUnsignedLong", 0, uint64(math.MaxUint64), "0", "18446744073709551615"},
+	} {
+		cases = append(cases,
+			struct {
+				value TValue
+				want  string
+			}{TValue{Type: limits.typ, Value: limits.low}, scalar(limits.typ, limits.lowText)},
+			struct {
+				value TValue
+				want  string
+			}{TValue{Type: limits.typ, Value: limits.high}, scalar(limits.typ, limits.highText)})
+		if limits.arrayType != "" {
+			cases = append(cases, struct {
+				value TValue
+				want  string
+			}{TValue{Type: limits.arrayType, Value: []interface{}{limits.low, limits.high}},
+				array(limits.typ, limits.lowText, limits.highText)})
+		}
+	}
+	for _, tc := range cases {
+		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
+			t.Errorf("%T(%v) as %q: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, got)
+		}
 	}
 }

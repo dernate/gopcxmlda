@@ -672,7 +672,7 @@ func valueIsArrayOrSlice(value interface{}) bool {
 // inside XML marshalling with a much less useful error. A nil Value.Value is an error
 // even if Value.Type is set: a Write always has to supply a value, and there is none. So is
 // a value that can't be rendered as the set Value.Type at all, see checkValueKind, and a
-// number that is out of range for int or unsignedInt.
+// number that is out of range for its integer type.
 //
 // The inferred types of Go integers are: int8 byte, uint8 unsignedByte, int16 short,
 // uint16 unsignedShort, int and int32 int, uint and uint32 unsignedInt, int64 long, uint64
@@ -699,7 +699,7 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 
 // checkValueKind returns an error if value can't be rendered as typ at all, such as a
 // pointer or a slice as an int, or a single value as an array, or if a number in it is out
-// of range for int or unsignedInt. It deliberately doesn't check whether the Go type
+// of range for its integer type. It deliberately doesn't check whether the Go type
 // matches typ any further: setting Value.Type is how callers force a type, e.g. to send an
 // int as double.
 func checkValueKind(typ string, value interface{}) error {
@@ -707,7 +707,7 @@ func checkValueKind(typ string, value interface{}) error {
 		if err := checkScalarKind(typ, value); err != nil {
 			return err
 		}
-		return check32BitRange(typ, value)
+		return checkIntegerRange(typ, value)
 	}
 	if !valueIsArrayOrSlice(value) {
 		return fmt.Errorf("a value of type %T can't be written as %s, which takes a slice", value, typ)
@@ -731,7 +731,7 @@ func checkValueKind(typ string, value interface{}) error {
 		if strings.HasPrefix(elemType, "ArrayOf") {
 			err = checkValueKind(elemType, elem)
 		} else {
-			err = check32BitRange(elemType, elem)
+			err = checkIntegerRange(elemType, elem)
 		}
 		if err != nil {
 			return fmt.Errorf("element %d: %w", i, err)
@@ -740,15 +740,30 @@ func checkValueKind(typ string, value interface{}) error {
 	return nil
 }
 
-// check32BitRange returns an error if typ is int or unsignedInt and value would be written
-// as an integer outside of its range. A string is the caller's own text and isn't checked.
-func check32BitRange(typ string, value interface{}) error {
-	var lowest, highest int64
+// checkIntegerRange returns an error if typ is one of the integer types and value would be
+// written as an integer outside of its range (p. 23, section 2.7.1). A string is the caller's
+// own text and isn't checked.
+func checkIntegerRange(typ string, value interface{}) error {
+	var lowest int64
+	var highest uint64
+	hint := ""
 	switch typ {
+	case "byte":
+		lowest, highest = math.MinInt8, math.MaxInt8
+	case "unsignedByte":
+		highest = math.MaxUint8
+	case "short":
+		lowest, highest = math.MinInt16, math.MaxInt16
+	case "unsignedShort":
+		highest = math.MaxUint16
 	case "int":
 		lowest, highest = math.MinInt32, math.MaxInt32
 	case "unsignedInt":
-		lowest, highest = 0, math.MaxUint32
+		highest = math.MaxUint32
+	case "long":
+		lowest, highest = math.MinInt64, math.MaxInt64
+	case "unsignedLong":
+		highest = math.MaxUint64
 	default:
 		return nil
 	}
@@ -760,11 +775,15 @@ func check32BitRange(typ string, value interface{}) error {
 		return nil // reported when the value is marshalled
 	}
 	number, ok := new(big.Int).SetString(text, 10)
-	if !ok || number.Cmp(big.NewInt(lowest)) >= 0 && number.Cmp(big.NewInt(highest)) <= 0 {
+	if !ok || number.Cmp(big.NewInt(lowest)) >= 0 && number.Cmp(new(big.Int).SetUint64(highest)) <= 0 {
 		return nil
 	}
-	return fmt.Errorf("%s is out of range for %s (%d to %d); pass it as int64 or uint64, which are sent "+
-		"as long and unsignedLong, without setting Value.Type to %[2]s", text, typ, lowest, highest)
+	// A Go int or uint is inferred as int or unsignedInt, although it may hold more.
+	if typ == "int" || typ == "unsignedInt" {
+		hint = fmt.Sprintf("; pass it as int64 or uint64, which are sent as long and unsignedLong, "+
+			"without setting Value.Type to %s", typ)
+	}
+	return fmt.Errorf("%s is out of range for %s (%d to %d)%s", text, typ, lowest, highest, hint)
 }
 
 // checkScalarKind is checkValueKind for a single value, i.e. for a typ other than ArrayOf*

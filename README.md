@@ -265,12 +265,13 @@ or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent 
 `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
 with its zone.
 
-`int` and `unsignedInt` are 32-bit integers, also for Go's `int` and `uint`, which are
-inferred as these. A number outside their range, be it a single value or an array element
-and whether the type is inferred or set, makes `Write` return an error without contacting
-the server. Pass larger values as `int64` or `uint64`, which are sent as `long` and
-`unsignedLong`. Strings are sent as given, and the ranges of the other integer types are not
-checked.
+A number outside the range of its integer type makes `Write` return an error without
+contacting the server, be it a single value or an array element and whether the type is
+inferred or set: `byte` is -128 to 127, `unsignedByte` 0 to 255, `short`, `int` and `long`
+are the signed 16-, 32- and 64-bit integers, `unsignedShort`, `unsignedInt` and
+`unsignedLong` the unsigned ones. Go's `int` and `uint` are inferred as `int` and
+`unsignedInt`, which are 32-bit; pass larger values as `int64` or `uint64`, which are sent
+as `long` and `unsignedLong`. Strings are sent as given and their range is not checked.
 
 `Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
 without contacting the server if the value can't be sent as that type at all: a pointer,
