@@ -39,6 +39,10 @@ func buildHeader(builder *strings.Builder, namespace string) string {
 // ensureClient lazily defaults Timeout and creates Client on first use, reusing it
 // (and its connection pool) on every subsequent call. Guarded by s.mu so concurrent
 // calls on the same *Server don't race on Client/Timeout.
+//
+// The client created here follows no redirect: a SOAP endpoint is a fixed address, and a
+// response must not be able to choose where a request - possibly a Write - is sent. A
+// Client set by the caller is used as it is.
 func (s *Server) ensureClient() *http.Client {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -46,7 +50,12 @@ func (s *Server) ensureClient() *http.Client {
 		s.Timeout = DefaultTimeout
 	}
 	if s.Client == nil {
-		s.Client = &http.Client{Timeout: s.Timeout}
+		s.Client = &http.Client{
+			Timeout: s.Timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	return s.Client
 }
@@ -66,6 +75,22 @@ func (s *Server) contentType() string {
 // including the quotes and reject an unquoted value.
 func quoteSOAPAction(actionURI string) string {
 	return `"` + actionURI + `"`
+}
+
+// redirectError returns the error for a response that is a redirect, or nil if resp is
+// something else. Its Location is server-controlled text and therefore quoted.
+func redirectError(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return nil
+	}
+	location := resp.Header.Get("Location")
+	if location == "" {
+		return fmt.Errorf("unexpected response status: %s: the server answered with a redirect without a Location; redirects are not followed", resp.Status)
+	}
+	return fmt.Errorf("unexpected response status: %s: the server answered with a redirect to %q, which was not followed; set Server.Url to that address if it is the right one", resp.Status, location)
 }
 
 // send sends a payload to the server and returns the byte response and an error if any.
@@ -96,6 +121,11 @@ func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]
 			logError(cerr, "send")
 		}
 	}(resp.Body)
+
+	// The body of a redirect is not the answer to the request, whatever it contains.
+	if err := redirectError(resp); err != nil {
+		return nil, err
+	}
 
 	var errReturn error
 	if resp.StatusCode != http.StatusOK {
