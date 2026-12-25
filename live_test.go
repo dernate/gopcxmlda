@@ -289,7 +289,8 @@ func TestLiveWrite(t *testing.T) {
 	t.Logf("current value of %s: %s %v", itemName, before.Type, before.Value)
 
 	// Writing the value back with its Type set sends it in the item's own type (e.g.
-	// ArrayOfUnsignedInt), not in a type inferred from the Go value.
+	// ArrayOfUnsignedInt), not in a type inferred from the Go value. Only the elements of an
+	// ArrayOfAnyType are sent in inferred types.
 	value := TValue{Type: before.Type, Value: before.Value}
 	if os.Getenv("OPC_WRITE_SCALAR") == "1" {
 		elements, ok := before.Value.([]interface{})

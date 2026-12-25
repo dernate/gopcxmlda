@@ -213,17 +213,26 @@ Without a `Value.Type`, `Write` infers the type from the Go type of `Value.Value
 `int` for an `int`, `ArrayOfDouble` for a `[]float64`). Set `Value.Type` to force another
 one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array of
 `decimal` elements. A value returned by `Read` is written back in its own type if its
-`Type` is kept. Infinities and NaN can be written as `float` or `double`, but are an error
-for `decimal`, which has no such values. A `decimal` is sent in fixed-point notation; a value
-that doesn't come out as a plain decimal number, like the string `"1e6"` or a `*big.Rat` of
-1/4, is an error too. A `time.Time` is sent as `dateTime`, or with
-`Type: "date"` or `Type: "time"` as only its date or time of day, each with its zone.
+`Type` is kept, except for the elements of an `ArrayOfAnyType`: only their Go values are
+kept, so a `byte` element is written as `short`, `unsignedByte` as `unsignedShort`,
+`unsignedInt` as `unsignedLong`, `decimal` as `double`, `date` and `time` as `dateTime`,
+`duration` and `QName` as `string`, and a nested array as a nested `ArrayOfAnyType`; a
+null element makes `Write` return an error. Infinities and NaN can be written as `float`
+or `double`, but are an error for `decimal`, which has no such values. A `decimal` is sent
+in fixed-point notation; a value that doesn't come out as a plain decimal number, like the
+string `"1e6"` or a `*big.Rat` of 1/4, is an error too. A `time.Time` is sent as
+`dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
+with its zone.
 
 `Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
 without contacting the server if the value can't be sent as that type at all: a pointer,
 map, struct, channel or function (unless it is a `time.Time` or has its own text form, like
 a `*big.Int`), a slice for a type other than `ArrayOf...` (except a `[]byte` for
-`base64Binary`), or a single value for an `ArrayOf...` type.
+`base64Binary`), or a single value for an `ArrayOf...` type. Own text forms count for single
+values only: array elements must be of the basic Go types or `time.Time`, not named types (a
+`[]*big.Int` as `ArrayOfDecimal` fails with "unknown type"; in an `ArrayOfAnyType` an element
+may also be a slice), and a slice type with a `String` method, such as `net.IP`, counts as a
+slice, so it is rejected for a scalar type.
 
 To write values of different types as one array, set `Type: "ArrayOfAnyType"` with a
 `[]interface{}`. Each element is sent in the type inferred from its Go type; an element
@@ -375,8 +384,9 @@ The live tests only compile with the `live` build tag, so a plain `go test ./...
 never contacts a server. They only read, with one exception: `TestLiveWrite` writes to a
 real item and is skipped unless `GOPCXMLDA_LIVE_WRITE=1` is set in the process
 environment. Setting it in `.env` has no effect. Even then it never changes a value: it
-reads the item's current value, writes exactly that value back in the item's own type,
-and reads again to check that nothing changed.
+reads the item's current value, writes exactly that value back in the item's own type
+(the element types of an `ArrayOfAnyType` can differ, see [Write](#write)), and reads again
+to check that nothing changed.
 
 `go test -fuzz=FuzzValueUnmarshalXML` searches for inputs that make value decoding
 panic, beyond the seed corpus that runs with every `go test`.
