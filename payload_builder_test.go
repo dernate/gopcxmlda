@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"io"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -359,6 +360,33 @@ func TestWriteDecimalIsFixedPoint(t *testing.T) {
 
 	if element, _ := writeAndDecode(t, TValue{Type: "double", Value: 1e6}); !strings.Contains(element, `>1e+06<`) {
 		t.Errorf("expected a double to keep its exponent, got %s", element)
+	}
+}
+
+// TestWriteForcedTypeAcceptsOtherGoTypes pins down that Write only rejects values which
+// can't be rendered as the declared type at all. It doesn't check that the Go type matches
+// the type: callers rely on that to force one.
+func TestWriteForcedTypeAcceptsOtherGoTypes(t *testing.T) {
+	type mode int
+	cases := []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Type: "double", Value: 5}, `xsi:type="xsd:double">5<`},
+		{TValue{Type: "int", Value: "42"}, `xsi:type="xsd:int">42<`},
+		{TValue{Type: "int", Value: mode(3)}, `xsi:type="xsd:int">3<`},
+		{TValue{Type: "duration", Value: "P1DT2H"}, `xsi:type="xsd:duration">P1DT2H<`},
+		{TValue{Type: "base64Binary", Value: []byte{1, 2, 3}}, `xsi:type="xsd:base64Binary">AQID<`},
+		{TValue{Type: "ArrayOfInt", Value: [2]int{1, 2}}, `xsi:type="ns1:ArrayOfInt"><ns1:int>1</ns1:int><ns1:int>2</ns1:int><`},
+		{TValue{Type: "ArrayOfByte", Value: []byte{1}}, `xsi:type="ns1:ArrayOfByte"><ns1:byte>1</ns1:byte><`},
+		// Pointers and structs that define their own text form are written in it.
+		{TValue{Type: "decimal", Value: big.NewInt(123)}, `xsi:type="xsd:decimal">123<`},
+		{TValue{Type: "string", Value: &url.URL{Scheme: "http", Host: "example.invalid"}}, `xsi:type="xsd:string">http://example.invalid<`},
+	}
+	for _, tc := range cases {
+		if element, _ := writeAndDecode(t, tc.value); !strings.Contains(element, tc.want) {
+			t.Errorf("%T as %s: expected %s, got %s", tc.value.Value, tc.value.Type, tc.want, element)
+		}
 	}
 }
 

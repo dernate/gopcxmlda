@@ -152,6 +152,12 @@ one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array
 for `decimal`, which has no such values. A `time.Time` is sent as `dateTime`, or with
 `Type: "date"` or `Type: "time"` as only its date or time of day, each with its zone.
 
+`Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
+without contacting the server if the value can't be sent as that type at all: a pointer,
+map, struct, channel or function (unless it is a `time.Time` or has its own text form, like
+a `*big.Int`), a slice for a type other than `ArrayOf...` (except a `[]byte` for
+`base64Binary`), or a single value for an `ArrayOf...` type.
+
 To write values of different types as one array, set `Type: "ArrayOfAnyType"` with a
 `[]interface{}`. Each element is sent in the type inferred from its Go type; an element
 may be a slice itself, a nested `[]interface{}` is sent as a nested `ArrayOfAnyType`.

@@ -248,8 +248,7 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 		return err
 	}
 
-	_, isBytes := v.Value.([]byte)
-	if valueIsArrayOrSlice(v.Value) && !(isBytes && v.Type == "base64Binary") {
+	if strings.HasPrefix(v.Type, "ArrayOf") {
 		rv := reflect.ValueOf(v.Value)
 		for i := 0; i < rv.Len(); i++ {
 			elem := rv.Index(i).Interface()
@@ -270,6 +269,9 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 				elemType = declared
 			}
 			elemStart := xml.StartElement{Name: xml.Name{Local: fmt.Sprintf("%s:%s", v.Namespace, elemType)}}
+			if err := checkScalarKind(elemType, elem); err != nil {
+				return err
+			}
 			text, err := formatXsdScalar(elemType, elem)
 			if err != nil {
 				return err

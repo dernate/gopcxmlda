@@ -477,11 +477,12 @@ func valueIsArrayOrSlice(value interface{}) bool {
 // setOpcXmlDaTypes returns a copy of items in which the OPC-XML-DA wire type
 // (Value.Type) is inferred for every item whose Value.Type isn't already set. The
 // caller's items stay unmodified: an inferred type left in them would count as set
-// explicitly in the next Write, even if the value has changed since. It returns an error - rather than
-// silently leaving Value.Type empty - for any such item whose Value.Value is of an
-// unsupported Go type, since building a Write payload from it would otherwise fail deep
+// explicitly in the next Write, even if the value has changed since. It returns an error -
+// rather than silently leaving Value.Type empty - for any such item whose Value.Value is of
+// an unsupported Go type, since building a Write payload from it would otherwise fail deep
 // inside XML marshalling with a much less useful error. A nil Value.Value is an error
-// even if Value.Type is set: a Write always has to supply a value, and there is none.
+// even if Value.Type is set: a Write always has to supply a value, and there is none. So is
+// a value that can't be rendered as the set Value.Type at all, see checkValueKind.
 func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 	items = append([]TItem(nil), items...)
 	for i := range items {
@@ -493,8 +494,53 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 			}
 			items[i].Value.Type = item
 		}
+		if err := checkValueKind(items[i].Value.Type, items[i].Value.Value); err != nil {
+			return nil, fmt.Errorf("gopcxmlda: item %d (%q): %w", i, items[i].ItemName, err)
+		}
 	}
 	return items, nil
+}
+
+// checkValueKind returns an error if value can't be rendered as typ at all, such as a
+// pointer or a slice as an int, or a single value as an array. It deliberately doesn't
+// check whether the Go type matches typ any further: setting Value.Type is how callers
+// force a type, e.g. to send an int as double.
+func checkValueKind(typ string, value interface{}) error {
+	if !strings.HasPrefix(typ, "ArrayOf") {
+		return checkScalarKind(typ, value)
+	}
+	if !valueIsArrayOrSlice(value) {
+		return fmt.Errorf("a value of type %T can't be written as %s, which takes a slice", value, typ)
+	}
+	return nil
+}
+
+// checkScalarKind is checkValueKind for a single value, i.e. for a typ other than ArrayOf*
+// or for an array element.
+func checkScalarKind(typ string, value interface{}) error {
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		if _, ok := value.([]byte); ok && typ == "base64Binary" {
+			return nil
+		}
+	case reflect.Ptr, reflect.Map, reflect.Struct, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		if rv.Kind() == reflect.Ptr && rv.IsNil() {
+			break
+		}
+		switch value.(type) {
+		case time.Time:
+			return nil
+		case *time.Time:
+			// Its String method doesn't return an XML Schema form.
+		case fmt.Formatter, fmt.Stringer, error:
+			// The value defines its own text form, e.g. a *big.Int.
+			return nil
+		}
+	default:
+		return nil
+	}
+	return fmt.Errorf("a value of type %T can't be written as %s", value, typ)
 }
 
 func getOpcXmlDaType(value interface{}) (string, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -162,12 +163,31 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 		},
 	}
 	// Values that have no representation in their declared type.
+	number, now := 42, time.Now()
 	for name, value := range map[string]TValue{
 		"decimal +Inf":        {Type: "decimal", Value: math.Inf(1)},
 		"decimal -Inf":        {Type: "decimal", Value: math.Inf(-1)},
 		"decimal NaN":         {Type: "decimal", Value: math.NaN()},
 		"decimal float32 Inf": {Type: "decimal", Value: float32(math.Inf(1))},
 		"ArrayOfDecimal NaN":  {Type: "ArrayOfDecimal", Value: []float64{1, math.NaN()}},
+
+		"pointer as int":               {Type: "int", Value: &number},
+		"nil pointer as int":           {Type: "int", Value: (*int)(nil)},
+		"nil *big.Int as decimal":      {Type: "decimal", Value: (*big.Int)(nil)},
+		"*time.Time as dateTime":       {Type: "dateTime", Value: &now},
+		"map as string":                {Type: "string", Value: map[string]int{"a": 1}},
+		"struct as string":             {Type: "string", Value: struct{ A int }{1}},
+		"channel as string":            {Type: "string", Value: make(chan int)},
+		"func as string":               {Type: "string", Value: func() {}},
+		"slice as int":                 {Type: "int", Value: []int{1, 2}},
+		"[]byte as string":             {Type: "string", Value: []byte{1, 2}},
+		"array as base64Binary":        {Type: "base64Binary", Value: [2]byte{1, 2}},
+		"int as ArrayOfInt":            {Type: "ArrayOfInt", Value: 5},
+		"string as ArrayOfAnyType":     {Type: "ArrayOfAnyType", Value: "ab"},
+		"pointer as ArrayOfInt":        {Type: "ArrayOfInt", Value: &[]int{1}},
+		"nested slice in ArrayOfInt":   {Type: "ArrayOfInt", Value: [][]int{{1, 2}}},
+		"[]byte in ArrayOfString":      {Type: "ArrayOfString", Value: [][]byte{{1, 2}}},
+		"pointer in an ArrayOfAnyType": {Type: "ArrayOfAnyType", Value: []interface{}{&number}},
 	} {
 		cases["Write "+name] = func() error {
 			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: value}}, crh(), noHandles(), "", nil)
