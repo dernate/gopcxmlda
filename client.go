@@ -456,7 +456,9 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // - ServerTime (TServerTime): The time the hold offset is added to, normally the ReplyTime of the previous response; see TServerTime.
 //
 // The request always has a WaitTime of 500 ms, which the server additionally waits after
-// the HoldTime while there are no changes, and ReturnAllItems false. The HTTP timeout
+// the HoldTime while there are no changes, and ReturnAllItems false. With the zero
+// TServerTime{} the request has no HoldTime, and the server then ignores the WaitTime too:
+// calls in a loop are not slowed down by the server. The HTTP timeout
 // must therefore be longer than the hold offset plus 500 ms plus the network round trip,
 // or the call fails with a timeout. It is Server.Timeout (default 10 s) as of the first
 // request, when the Client is created, or the Timeout of a Client you supplied; a

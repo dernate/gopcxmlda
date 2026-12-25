@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -909,4 +910,65 @@ func TestRequestsSendALocaleIDOnlyIfOneIsSet(t *testing.T) {
 		// The invariant locale, asked for explicitly.
 		check(method+" caller's empty locale", c, "de-DE", map[string]interface{}{"LocaleID": ""}, []string{""})
 	}
+}
+
+// TestPolledRefreshSendsHoldTimeOnlyIfATimeIsGiven pins down that without a server time,
+// and without UseClientTime, no HoldTime is sent: the attribute is optional (p. 62,
+// section 3.6.1), and there is no time to compute it from. The rest of the request is the
+// same either way.
+func TestPolledRefreshSendsHoldTimeOnlyIfATimeIsGiven(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope(`<SubscriptionPolledRefreshResponse/>`)))
+	})
+	defer ts.Close()
+	// request sends a refresh and returns the SubscriptionPolledRefresh element.
+	request := func(t *testing.T, holdOffset uint, serverTime TServerTime) string {
+		t.Helper()
+		crh := "crh1"
+		if _, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", holdOffset, "", &crh, nil, serverTime); err != nil {
+			t.Fatal(err)
+		}
+		element := regexp.MustCompile(`<ns0:SubscriptionPolledRefresh .*</ns0:SubscriptionPolledRefresh>`).Find(body)
+		return string(element)
+	}
+	element := func(holdTime string) string {
+		return `<ns0:SubscriptionPolledRefresh ` + holdTime + `ReturnAllItems="false" WaitTime="500">` +
+			`<ns0:Options ClientRequestHandle="crh1"></ns0:Options>` +
+			`<ns0:ServerSubHandles>sub1</ns0:ServerSubHandles>` +
+			`</ns0:SubscriptionPolledRefresh>`
+	}
+
+	serverTime := time.Date(2026, 9, 25, 12, 0, 0, 750_000_000, time.FixedZone("CET", 3600))
+	for _, tc := range []struct {
+		name       string
+		holdOffset uint
+		serverTime TServerTime
+		want       string
+	}{
+		{"server time", 1000, TServerTime{ServerTime: serverTime}, `HoldTime="2026-09-25T12:00:01.75+01:00" `},
+		{"server time without offset", 0, TServerTime{ServerTime: serverTime}, `HoldTime="2026-09-25T12:00:00.75+01:00" `},
+		{"no time", 1000, TServerTime{}, ""},
+		{"no time without offset", 0, TServerTime{}, ""},
+		{"zero time in another zone", 1000, TServerTime{ServerTime: time.Time{}.In(time.FixedZone("CET", 3600))}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := request(t, tc.holdOffset, tc.serverTime), element(tc.want); got != want {
+				t.Errorf("expected %s, got %s", want, got)
+			}
+		})
+	}
+
+	t.Run("client time", func(t *testing.T) {
+		got := request(t, 1000, TServerTime{UseClientTime: true})
+		match := regexp.MustCompile(`HoldTime="([^"]*)" `).FindStringSubmatch(got)
+		if match == nil || got != element(match[0]) {
+			t.Fatalf("expected a HoldTime from the client's clock, got %s", got)
+		}
+		if holdTime, err := time.Parse(time.RFC3339Nano, match[1]); err != nil || time.Until(holdTime) > time.Second ||
+			time.Until(holdTime) < -time.Minute {
+			t.Errorf("expected a HoldTime about 1s after the client time, got %q (%v)", match[1], err)
+		}
+	})
 }

@@ -585,7 +585,7 @@ type xmlServerSubHandles struct {
 
 type xmlSubscriptionPolledRefreshRequest struct {
 	XMLName          xml.Name
-	HoldTime         string `xml:"HoldTime,attr"`
+	HoldTime         string `xml:"HoldTime,attr,omitempty"`
 	ReturnAllItems   bool   `xml:"ReturnAllItems,attr"`
 	WaitTime         int    `xml:"WaitTime,attr"`
 	Options          *xmlOptions
@@ -619,12 +619,17 @@ func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace str
 
 // calcHoldTime returns the HoldTime of a SubscriptionPolledRefresh: subscriptionPingRate
 // milliseconds after the server time, or after the client time if UseClientTime is set.
-// It keeps fractional seconds, as the server waits for this absolute time.
+// It keeps fractional seconds, as the server waits for this absolute time. Without
+// UseClientTime and with a zero server time there is nothing to compute it from: the
+// result is empty, and the request carries no HoldTime.
 func calcHoldTime(subscriptionPingRate uint, ServerTime TServerTime) (string, error) {
 	if ServerTime.UseClientTime {
 		now := time.Now()
 		next := now.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
 		return next.Format(time.RFC3339Nano), nil
+	}
+	if ServerTime.ServerTime.IsZero() {
+		return "", nil
 	}
 	next := ServerTime.ServerTime.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
 	return next.Format(time.RFC3339Nano), nil

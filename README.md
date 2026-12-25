@@ -318,10 +318,13 @@ if _, err := s.SubscriptionCancel(context.Background(), serverSubHandle, "ns1", 
 The third argument of `SubscriptionPolledRefresh` is a hold offset in milliseconds, not the
 ping rate of `Subscribe`: it is added to `TServerTime.ServerTime` (or, with
 `UseClientTime`, to the client's clock) to form the absolute `HoldTime`. Use the
-`ReplyTime` of the previous response; a zero `TServerTime{}` yields a time long past, so
-the server does not hold the request. `WaitTime` is always 500 ms and `ReturnAllItems`
+`ReplyTime` of the previous response. `WaitTime` is always 500 ms and `ReturnAllItems`
 false. The HTTP timeout (`Server.Timeout`, default 10 s, applied when the client is first
 created) must be longer than the hold offset plus 500 ms plus the network round trip.
+
+With a zero `TServerTime{}` no `HoldTime` is sent. The specification says for that case
+"If HoldTime is missing, then WaitTime is ignored": the server is not asked to hold the
+request back or to wait for changes, so pace a polling loop yourself or pass a time.
 
 ### GetProperties
 ```go
