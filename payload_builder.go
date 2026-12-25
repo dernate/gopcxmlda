@@ -89,7 +89,7 @@ func mergeOptions(options map[string]interface{}, extra map[string]interface{}) 
 
 type xmlGetStatusRequest struct {
 	XMLName             xml.Name
-	LocaleID            string `xml:"LocaleID,attr"`
+	LocaleID            string `xml:"LocaleID,attr,omitempty"`
 	ClientRequestHandle string `xml:"ClientRequestHandle,attr"`
 }
 
@@ -160,9 +160,8 @@ func buildReadPayload(s *Server, ClientRequestHandle *string, ClientItemHandles 
 
 	// ClientRequestHandle/LocaleID are options of the Read request itself; merge them
 	// into a copy so the caller-supplied options map is never mutated as a side effect.
-	mergedOpts := mergeOptions(options, map[string]interface{}{
+	mergedOpts := mergeOptions(s.withLocaleID(options), map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
-		"LocaleID":            s.LocaleID,
 	})
 
 	body := xmlReadRequest{
@@ -179,7 +178,7 @@ func buildReadPayload(s *Server, ClientRequestHandle *string, ClientItemHandles 
 
 type xmlBrowseRequest struct {
 	XMLName             xml.Name
-	LocaleID            string `xml:"LocaleID,attr"`
+	LocaleID            string `xml:"LocaleID,attr,omitempty"`
 	ItemPath            string `xml:"ItemPath,attr"`
 	ClientRequestHandle string `xml:"ClientRequestHandle,attr"`
 	ItemName            string `xml:"ItemName,attr"`
@@ -460,9 +459,8 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 
 	// ClientRequestHandle/LocaleID are options of the Write request itself; merge them
 	// into a copy so the caller-supplied options map is never mutated as a side effect.
-	mergedOpts := mergeOptions(options, map[string]interface{}{
+	mergedOpts := mergeOptions(s.withLocaleID(options), map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
-		"LocaleID":            s.LocaleID,
 	})
 
 	body := xmlWriteRequest{
@@ -653,7 +651,7 @@ type xmlPropertyName struct {
 
 type xmlGetPropertiesRequest struct {
 	XMLName              xml.Name
-	LocaleID             string `xml:"LocaleID,attr"`
+	LocaleID             string `xml:"LocaleID,attr,omitempty"`
 	ClientRequestHandle  string `xml:"ClientRequestHandle,attr"`
 	ReturnAllProperties  bool   `xml:"ReturnAllProperties,attr"`
 	ReturnPropertyValues bool   `xml:"ReturnPropertyValues,attr"`

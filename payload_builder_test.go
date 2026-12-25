@@ -795,3 +795,118 @@ func TestSubscribeAcceptsTheRangeLimits(t *testing.T) {
 		}
 	}
 }
+
+// localeIDs returns the value of every LocaleID attribute of a request, wherever it is.
+func localeIDs(t *testing.T, body []byte) []string {
+	t.Helper()
+	decoder := xml.NewDecoder(strings.NewReader(string(body)))
+	var ids []string
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return ids
+		}
+		if err != nil {
+			t.Fatalf("%v in: %s", err, body)
+		}
+		if start, ok := token.(xml.StartElement); ok {
+			for _, attr := range start.Attr {
+				if attr.Name.Local == "LocaleID" {
+					ids = append(ids, attr.Value)
+				}
+			}
+		}
+	}
+}
+
+// TestRequestsSendALocaleIDOnlyIfOneIsSet pins down the LocaleID of every operation that
+// has one. A client that wants the server's default locale must not send any value, and an
+// empty string asks for the invariant locale instead (p. 11, section 2.4). A "LocaleID"
+// option of the caller takes precedence over Server.LocaleID.
+func TestRequestsSendALocaleIDOnlyIfOneIsSet(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		action := strings.Trim(r.Header.Get("SOAPAction"), `"`)
+		operation := action[strings.LastIndex(action, "/")+1:]
+		_, _ = w.Write([]byte(soapEnvelope("<" + operation + "Response/>")))
+	})
+	defer ts.Close()
+	ctx := context.Background()
+	items := []TItem{{ItemName: "Item1", Value: TValue{Value: 1}}}
+
+	type call func(options map[string]interface{}) error
+	withoutOptions := map[string]call{
+		"GetStatus": func(map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.GetStatus(ctx, &crh, "")
+			return err
+		},
+		"Browse": func(map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.Browse(ctx, "", &crh, "", TBrowseOptions{})
+			return err
+		},
+		"GetProperties": func(map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, &crh, "")
+			return err
+		},
+	}
+	withOptions := map[string]call{
+		"Read": func(options map[string]interface{}) error {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := s.Read(ctx, items, &crh, &cih, "", options)
+			return err
+		},
+		"Write": func(options map[string]interface{}) error {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := s.Write(ctx, items, &crh, &cih, "", options)
+			return err
+		},
+		"Subscribe": func(options map[string]interface{}) error {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := s.Subscribe(ctx, items, &crh, &cih, "", false, 0, options)
+			return err
+		},
+		"SubscriptionPolledRefresh": func(options map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, options, TServerTime{UseClientTime: true})
+			return err
+		},
+	}
+
+	check := func(name string, c call, localeID string, options map[string]interface{}, want []string) {
+		t.Run(name, func(t *testing.T) {
+			s.LocaleID = localeID
+			var before map[string]interface{}
+			if options != nil {
+				before = mergeOptions(options, nil)
+			}
+			if err := c(options); err != nil {
+				t.Fatal(err)
+			}
+			if got := localeIDs(t, body); !reflect.DeepEqual(got, want) {
+				t.Errorf("expected LocaleIDs %q, got %q in: %s", want, got, body)
+			}
+			if !reflect.DeepEqual(options, before) {
+				t.Errorf("the caller's options were modified: %v", options)
+			}
+		})
+	}
+	for method, c := range withoutOptions {
+		check(method+" no locale", c, "", nil, nil)
+		check(method+" server locale", c, "de-DE", nil, []string{"de-DE"})
+	}
+	for method, c := range withOptions {
+		check(method+" no locale", c, "", nil, nil)
+		check(method+" other option only", c, "", map[string]interface{}{"ReturnItemTime": true}, nil)
+		check(method+" server locale", c, "de-DE", nil, []string{"de-DE"})
+		check(method+" server locale and other option", c, "de-DE",
+			map[string]interface{}{"ReturnItemTime": true}, []string{"de-DE"})
+		check(method+" caller's locale only", c, "", map[string]interface{}{"LocaleID": "fr-FR"}, []string{"fr-FR"})
+		check(method+" caller's locale wins", c, "de-DE", map[string]interface{}{"LocaleID": "fr-FR"}, []string{"fr-FR"})
+		// The invariant locale, asked for explicitly.
+		check(method+" caller's empty locale", c, "de-DE", map[string]interface{}{"LocaleID": ""}, []string{""})
+	}
+}

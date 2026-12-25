@@ -145,7 +145,13 @@ verbatim, without validation, as attributes of the request's `<Options>` element
 `ReturnItemName`, `RequestDeadline`, `ClientRequestHandle` and `LocaleID`; names are
 case-sensitive. Other keys, e.g. `WaitTime` or `ReturnValuesOnReply`, do not set the
 request attribute of that name. The `ClientRequestHandle` argument replaces a key of that
-name, and `Read` and `Write` also replace a `"LocaleID"` key with `Server.LocaleID`.
+name.
+
+`Server.LocaleID` is sent with every request that can carry a locale (all but
+`SubscriptionCancel`), so that texts come in that language. If it is empty, no `LocaleID`
+is sent and the server uses its default locale. A `"LocaleID"` key in the options map
+takes precedence; an empty string there is sent as it is and asks for the invariant
+(culture-insensitive) locale, which a server may or may not support.
 
 A `RequestDeadline` may be passed as a `time.Time`; it is sent as an
 `xsd:dateTime` in UTC.
@@ -280,10 +286,6 @@ Each item's `DeadBand`, `RequestedSamplingRate` and `EnableBuffering` are always
 default. If the server rejects an item, `err` is an `*OpcResponseError` (see
 [Errors](#errors)). `ServerSubHandle` is empty if it rejected all items; otherwise the
 subscription exists despite the error and has to be canceled when it isn't used.
-
-`Subscribe` and `SubscriptionPolledRefresh` send `Server.LocaleID` in the request's
-`Options`, so that texts come in that language. A `"LocaleID"` key in the options map
-takes precedence.
 
 `Subscribe` returns an error without contacting the server if the subscription ping rate
 or an item's `RequestedSamplingRate` exceeds `math.MaxInt32`, or if an item's `DeadBand`

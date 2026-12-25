@@ -14,8 +14,12 @@ import (
 // copy a Server after it has been used (the same rule that applies to sync.Mutex and
 // http.Client).
 type Server struct {
-	Url      *url.URL      // URL of the server
-	LocaleID string        // Locale ID of the server
+	Url *url.URL // URL of the server
+	// LocaleID is the locale asked for in every request that can carry one (all but
+	// SubscriptionCancel), e.g. "de-DE". If empty, none is sent and the server uses its
+	// default locale. A "LocaleID" key in the options of Read, Write, Subscribe or
+	// SubscriptionPolledRefresh takes precedence.
+	LocaleID string
 	Timeout  time.Duration // Timeout duration for the connection
 	Client   *http.Client  // HTTP client used for requests. Created lazily (using Timeout) if nil, and then reused.
 
