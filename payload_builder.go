@@ -270,12 +270,22 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 				elemType = declared
 			}
 			elemStart := xml.StartElement{Name: xml.Name{Local: fmt.Sprintf("%s:%s", v.Namespace, elemType)}}
-			if err := e.EncodeElement(xml.CharData(formatXsdScalar(elem)), elemStart); err != nil {
+			text, err := formatXsdScalar(elemType, elem)
+			if err != nil {
+				return err
+			}
+			if err := e.EncodeElement(xml.CharData(text), elemStart); err != nil {
 				return err
 			}
 		}
-	} else if err := e.EncodeToken(xml.CharData(formatXsdScalar(v.Value))); err != nil {
-		return err
+	} else {
+		text, err := formatXsdScalar(v.Type, v.Value)
+		if err != nil {
+			return err
+		}
+		if err := e.EncodeToken(xml.CharData(text)); err != nil {
+			return err
+		}
 	}
 
 	return e.EncodeToken(start.End())
@@ -311,35 +321,44 @@ func writeTypeQName(namespace, typ string) string {
 	return "xsd:" + typ
 }
 
-// formatXsdScalar renders a single value in the lexical form of its XML Schema type.
+// formatXsdScalar renders a single value in the lexical form of the XML Schema type typ.
 // fmt's %v is right for most types but not for these: time.Time would come out as
 // "2006-01-02 15:04:05 +0000 UTC" instead of an xsd:dateTime, infinities as "+Inf"
 // instead of "INF", and a []byte (base64Binary) as a list of numbers.
-func formatXsdScalar(value interface{}) string {
+func formatXsdScalar(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
-		return v.Format(time.RFC3339Nano)
+		return v.Format(time.RFC3339Nano), nil
 	case float32:
-		return formatXsdFloat(float64(v), 32)
+		return formatXsdFloat(typ, float64(v), 32)
 	case float64:
-		return formatXsdFloat(v, 64)
+		return formatXsdFloat(typ, v, 64)
 	case []byte:
-		return base64.StdEncoding.EncodeToString(v)
+		return base64.StdEncoding.EncodeToString(v), nil
 	default:
-		return fmt.Sprintf("%v", value)
+		return fmt.Sprintf("%v", value), nil
 	}
 }
 
-func formatXsdFloat(f float64, bitSize int) string {
+// formatXsdFloat renders f with the fewest digits that read back as the same value.
+// xsd:decimal is a fixed-point type: unlike xsd:float and xsd:double, it has neither
+// an exponent nor INF and NaN, which are therefore an error.
+func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
+	if typ == "decimal" {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return "", fmt.Errorf("%v can't be written as a decimal", f)
+		}
+		return strconv.FormatFloat(f, 'f', -1, bitSize), nil
+	}
 	switch {
 	case math.IsNaN(f):
-		return "NaN"
+		return "NaN", nil
 	case math.IsInf(f, 1):
-		return "INF"
+		return "INF", nil
 	case math.IsInf(f, -1):
-		return "-INF"
+		return "-INF", nil
 	default:
-		return strconv.FormatFloat(f, 'g', -1, bitSize)
+		return strconv.FormatFloat(f, 'g', -1, bitSize), nil
 	}
 }
 

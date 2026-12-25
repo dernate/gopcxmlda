@@ -322,6 +322,46 @@ func TestBuildWritePayloadLexicalForms(t *testing.T) {
 	}
 }
 
+// TestWriteDecimalIsFixedPoint pins down that a decimal is written without an exponent:
+// unlike float and double, xsd:decimal has none.
+func TestWriteDecimalIsFixedPoint(t *testing.T) {
+	cases := []struct {
+		value interface{}
+		want  string
+	}{
+		{1e6, "1000000"},
+		{1234567.25, "1234567.25"},
+		{-1234567.25, "-1234567.25"},
+		{0.00001, "0.00001"},
+		{1e21, "1000000000000000000000"},
+		{0.1, "0.1"},
+		{12.0, "12"},
+		{float32(0.1), "0.1"},
+		{float32(16777216), "16777216"},
+	}
+	for _, tc := range cases {
+		element, decoded := writeAndDecode(t, TValue{Type: "decimal", Value: tc.value})
+		if want := `<ns1:Value xsi:type="xsd:decimal">` + tc.want + `</ns1:Value>`; element != want {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value, tc.value, want, element)
+		}
+		if f, ok := tc.value.(float64); ok && decoded.Value != f {
+			t.Errorf("expected %v after the round trip, got %#v", f, decoded.Value)
+		}
+	}
+
+	element, decoded := writeAndDecode(t, TValue{Type: "ArrayOfDecimal", Value: []float64{1e6, 0.00001}})
+	if want := `<ns1:decimal>1000000</ns1:decimal><ns1:decimal>0.00001</ns1:decimal>`; !strings.Contains(element, want) {
+		t.Errorf("expected %s, got %s", want, element)
+	}
+	if !reflect.DeepEqual(decoded.Value, []interface{}{1e6, 0.00001}) {
+		t.Errorf("expected the same array after the round trip, got %#v", decoded.Value)
+	}
+
+	if element, _ := writeAndDecode(t, TValue{Type: "double", Value: 1e6}); !strings.Contains(element, `>1e+06<`) {
+		t.Errorf("expected a double to keep its exponent, got %s", element)
+	}
+}
+
 // TestBuildBrowsePayloadOmitsEmptyBrowseFilter pins down that an unset BrowseFilter is
 // left out rather than sent as BrowseFilter="": the attribute is an enumeration
 // (all/branch/item, default all) and a Java/Axis server rejected every Browse with
