@@ -137,6 +137,10 @@ var ClientItemHandles []string
 writeResponse, err := s.Write(context.Background(), items, ClientRequestHandle, ClientItemHandles, "ns1", options)
 ```
 
+`Value.Value` must not be `nil`, even if `Value.Type` is set: `Write` then returns an
+error without contacting the server. Keep this in mind when writing back values from a
+`Read`, which are `nil` for null values.
+
 ### Subscribe
 ```go
 items := []TItem{

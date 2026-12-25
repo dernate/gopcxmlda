@@ -476,14 +476,14 @@ func valueIsArrayOrSlice(value interface{}) bool {
 
 // setOpcXmlDaTypes infers and fills in the OPC-XML-DA wire type (Value.Type) for
 // every item whose Value.Type isn't already set. It returns an error - rather than
-// silently leaving Value.Type empty - for any item whose Value.Value is nil or of an
-// unsupported Go type, since building a Write/Subscribe payload from such an item
-// would otherwise fail deep inside XML marshalling with a much less useful error (or,
-// prior to this check, panic outright on a nil Value.Value).
+// silently leaving Value.Type empty - for any such item whose Value.Value is of an
+// unsupported Go type, since building a Write payload from it would otherwise fail deep
+// inside XML marshalling with a much less useful error. A nil Value.Value is an error
+// even if Value.Type is set: a Write always has to supply a value, and there is none.
 func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 	for i := range items {
-		if items[i].Value.Type == "" {
-			// Only set the type if it is not already set
+		if items[i].Value.Type == "" || items[i].Value.Value == nil {
+			// Only set the type if it is not already set; a nil value is always an error
 			item, err := getOpcXmlDaType(items[i].Value.Value)
 			if err != nil {
 				return nil, fmt.Errorf("gopcxmlda: item %d (%q): %w", i, items[i].ItemName, err)
@@ -496,7 +496,7 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 
 func getOpcXmlDaType(value interface{}) (string, error) {
 	if value == nil {
-		return "", fmt.Errorf("Value.Value must not be nil - set it before calling Write/Subscribe, or set Value.Type explicitly")
+		return "", fmt.Errorf("Value.Value and its elements must not be nil - set them before calling Write, even if Value.Type is set")
 	}
 	// A []byte is sent as a single base64Binary value: the specification explicitly
 	// excludes ArrayOfUnsignedByte, as base64 is the more efficient encoding for bytes.
