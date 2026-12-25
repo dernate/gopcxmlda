@@ -64,6 +64,20 @@ func resolveRequestAndItemHandles(namespace string, ClientRequestHandle *string,
 	return namespace, nil
 }
 
+// withLocaleID returns options with the Server's LocaleID added, unless it is empty or
+// options already has a "LocaleID" of its own. The caller's map is not modified. The
+// server keeps no locale between calls, so each request has to ask for it.
+func (s *Server) withLocaleID(options map[string]interface{}) map[string]interface{} {
+	// A nil Server is left for send to reject.
+	if s == nil || s.LocaleID == "" {
+		return options
+	}
+	if _, ok := options["LocaleID"]; ok {
+		return options
+	}
+	return mergeOptions(options, map[string]interface{}{"LocaleID": s.LocaleID})
+}
+
 // GenerateClientHandles generates a random ClientRequestHandle and a specified number of ClientItemHandles.
 //
 // Parameters:
@@ -310,7 +324,7 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 // - namespace: A string representing the namespace. Defaults to "ns0" if not provided.
 // - returnValuesOnReply: A boolean indicating whether to return values on reply.
 // - subscriptionPingRate: An unsigned integer representing the subscription ping rate.
-// - options: A map of additional options for the subscription.
+// - options: A map of additional options for the subscription. Server.LocaleID is sent along unless the map has a "LocaleID" of its own.
 //
 // Returns:
 // - TSubscribe: The subscription object.
@@ -342,7 +356,7 @@ func (s *Server) Subscribe(ctx context.Context, items []TItem, ClientRequestHand
 		return TSubscribe{}, err
 	}
 	payload, err := buildSubscribePayload(namespace, items, ClientRequestHandle, ClientItemHandles,
-		returnValuesOnReply, subscriptionPingRate, options)
+		returnValuesOnReply, subscriptionPingRate, s.withLocaleID(options))
 	if err != nil {
 		logError(err, "Subscribe")
 		return TSubscribe{}, err
@@ -398,7 +412,7 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // - SubscriptionPingRate (uint): The rate at which the subscription should be pinged.
 // - namespace (string): The namespace to be used for the subscription. If empty, defaults to "ns0".
 // - ClientRequestHandle (*string): A pointer to a string representing the client request handle. If empty, a new handle will be generated.
-// - options (map[string]interface{}): A map of additional options for the subscription refresh request.
+// - options (map[string]interface{}): A map of additional options for the subscription refresh request. Server.LocaleID is sent along unless the map has a "LocaleID" of its own.
 // - ServerTime (TServerTime): The server time to be used in the request.
 //
 // Returns:
@@ -424,7 +438,7 @@ func (s *Server) SubscriptionPolledRefresh(ctx context.Context, serverSubHandle 
 		return TSubscriptionPolledRefresh{}, err
 	}
 	payload, err := buildSubscriptionPolledRefreshPayload(serverSubHandle, namespace, ClientRequestHandle,
-		SubscriptionPingRate, options, ServerTime)
+		SubscriptionPingRate, s.withLocaleID(options), ServerTime)
 	if err != nil {
 		logError(err, "SubscriptionPolledRefresh")
 		return TSubscriptionPolledRefresh{}, err
