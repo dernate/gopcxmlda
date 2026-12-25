@@ -202,7 +202,12 @@ properties, err := s.GetProperties(context.Background(), items, propertyOptions,
   [Redirects](#redirects).
 - **Responses:** limited in size (`Server.MaxResponseBytes`, see
   [Response size](#response-size)), and a value may nest at most 64 levels deep. A
-  response beyond either limit is discarded with an error.
+  response beyond either limit is discarded with an error. `MaxResponseBytes` bounds the
+  bytes read, not the memory used: decoding needs a multiple of the response size. As a
+  rough measure, the decoded result takes about twice the size of an ordinary `Read`
+  response, but over 30 times that of one made of empty items, and decoding allocates
+  about 10 and 200 times the size in total. Set a lower limit in a process with little
+  memory.
 - **Your own `Server.Client`:** it brings its own redirect policy, TLS configuration and
   timeouts. The library changes none of them, and `Server.Timeout` has no effect on it.
   The limits on responses still apply.
