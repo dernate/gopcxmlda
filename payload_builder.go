@@ -209,9 +209,28 @@ func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string,
 	return marshalPayload(namespace, body)
 }
 
+// arrayElementTypes maps the array types of the specification's WSDL to the name of their
+// elements, which is also the elements' XML Schema type. ArrayOfAnyType is missing because
+// its elements each have a type of their own.
+var arrayElementTypes = map[string]string{
+	"ArrayOfByte":          "byte",
+	"ArrayOfShort":         "short",
+	"ArrayOfUnsignedShort": "unsignedShort",
+	"ArrayOfInt":           "int",
+	"ArrayOfUnsignedInt":   "unsignedInt",
+	"ArrayOfLong":          "long",
+	"ArrayOfUnsignedLong":  "unsignedLong",
+	"ArrayOfFloat":         "float",
+	"ArrayOfDecimal":       "decimal",
+	"ArrayOfDouble":        "double",
+	"ArrayOfBoolean":       "boolean",
+	"ArrayOfString":        "string",
+	"ArrayOfDateTime":      "dateTime",
+}
+
 // xmlWriteValue renders the <namespace:Value xsi:type="..."> element of a Write item,
-// either as scalar text content or, for slice/array values, as one typed sub-element
-// per entry (e.g. <namespace:int>1</namespace:int>). Implementing xml.Marshaler here
+// either as scalar text content or, for slice/array values, as one sub-element per entry,
+// named by the array type (e.g. <namespace:int>1</namespace:int> in an ArrayOfInt). Implementing xml.Marshaler here
 // (instead of building the element by hand) ensures the value content is escaped.
 type xmlWriteValue struct {
 	XMLName   xml.Name
@@ -236,8 +255,12 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 			if err != nil {
 				return err
 			}
-			// Array elements are named after their type in the OPC XML-DA namespace,
-			// e.g. <ns0:int> inside an ns0:ArrayOfInt.
+			// Array elements are named by the declared array type in the OPC XML-DA
+			// namespace, e.g. <ns0:int> inside an ns0:ArrayOfInt. Only for array types the
+			// specification doesn't define, the Go type of the element has to do.
+			if declared, ok := arrayElementTypes[v.Type]; ok {
+				elemType = declared
+			}
 			elemStart := xml.StartElement{Name: xml.Name{Local: fmt.Sprintf("%s:%s", v.Namespace, elemType)}}
 			if err := e.EncodeElement(xml.CharData(formatXsdScalar(elem)), elemStart); err != nil {
 				return err

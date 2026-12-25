@@ -556,3 +556,59 @@ func TestArrayElementWritesBackAsScalar(t *testing.T) {
 		t.Fatalf("expected a scalar xsd:unsignedInt value, got: %s", payload)
 	}
 }
+
+// writeAndDecode sends value with the public Write and returns the content of the <Value>
+// element the server received, along with what the library's own decoder reads from it.
+func writeAndDecode(t *testing.T, value TValue) (string, TValue) {
+	t.Helper()
+	body := writeRequestBody(t, []TItem{{ItemName: "Item1", Value: value}})
+	element := regexp.MustCompile(`<ns1:Value .*?</ns1:Value>`).FindString(body)
+	if element == "" {
+		t.Fatalf("no Value element in: %s", body)
+	}
+	decoded, err := decodeValue(t, `<ns1:Value `+valueNamespaces+element[len(`<ns1:Value`):])
+	if err != nil {
+		t.Fatalf("decoding %s: %v", element, err)
+	}
+	return element, decoded
+}
+
+// TestWriteNamesArrayElementsAfterDeclaredType pins down that the elements of an array are
+// named as the WSDL defines for the declared array type, whatever the Go element type: for
+// values as returned by Read as well as for a type forced by the caller.
+func TestWriteNamesArrayElementsAfterDeclaredType(t *testing.T) {
+	ts := time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC)
+	cases := []struct {
+		arrayType, element string
+		value              interface{}
+		text               string
+		want               interface{}
+	}{
+		{"ArrayOfByte", "byte", []int16{1}, "1", int8(1)},
+		{"ArrayOfShort", "short", []int{1}, "1", int16(1)},
+		{"ArrayOfUnsignedShort", "unsignedShort", []int{1}, "1", uint16(1)},
+		{"ArrayOfInt", "int", []int64{1}, "1", 1},
+		{"ArrayOfUnsignedInt", "unsignedInt", []uint64{1}, "1", uint(1)},
+		{"ArrayOfLong", "long", []int{1}, "1", int64(1)},
+		{"ArrayOfUnsignedLong", "unsignedLong", []int{1}, "1", uint64(1)},
+		{"ArrayOfFloat", "float", []float64{1.5}, "1.5", float32(1.5)},
+		{"ArrayOfDecimal", "decimal", []float64{1.5}, "1.5", 1.5},
+		{"ArrayOfDecimal", "decimal", []interface{}{1.5}, "1.5", 1.5}, // as returned by Read
+		{"ArrayOfDouble", "double", []float32{1.5}, "1.5", 1.5},
+		{"ArrayOfBoolean", "boolean", []int{1}, "1", true},
+		{"ArrayOfString", "string", []int{1}, "1", "1"},
+		{"ArrayOfDateTime", "dateTime", []string{"2026-09-25T15:38:06Z"}, "2026-09-25T15:38:06Z", ts},
+	}
+	for _, tc := range cases {
+		t.Run(tc.arrayType+"/"+reflect.TypeOf(tc.value).String(), func(t *testing.T) {
+			element, decoded := writeAndDecode(t, TValue{Type: tc.arrayType, Value: tc.value})
+			want := `<ns1:Value xsi:type="ns1:` + tc.arrayType + `"><ns1:` + tc.element + `>` + tc.text + `</ns1:` + tc.element + `></ns1:Value>`
+			if element != want {
+				t.Errorf("expected %s, got %s", want, element)
+			}
+			if !reflect.DeepEqual(decoded.Value, []interface{}{tc.want}) {
+				t.Errorf("expected [%#v] after the round trip, got %#v", tc.want, decoded.Value)
+			}
+		})
+	}
+}
