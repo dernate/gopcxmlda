@@ -333,7 +333,10 @@ type TServerTime struct {
 }
 
 type TPropertyOptions struct {
-	ReturnAllProperties  bool
+	ReturnAllProperties bool
+	// PropertyNames are the names of the properties to return, ignored if
+	// ReturnAllProperties is set. Give standard property names unprefixed, e.g.
+	// "accessRights" or "euType".
 	PropertyNames        []string
 	ReturnPropertyValues bool
 	ReturnErrorText      bool

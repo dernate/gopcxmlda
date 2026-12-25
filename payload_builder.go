@@ -580,8 +580,16 @@ type xmlItemID struct {
 	ItemPath string `xml:"ItemPath,attr"`
 }
 
+// opcNamespace is the target namespace of the specification's WSDL.
+const opcNamespace = "http://opcfoundation.org/webservices/XMLDA/1.0/"
+
+// xmlPropertyName renders a <PropertyNames> element. Its content is a QName, so it
+// declares the OPC XML-DA namespace as default namespace: without that, an unprefixed
+// name such as "accessRights" would be in no namespace instead of naming the standard
+// property.
 type xmlPropertyName struct {
 	XMLName xml.Name
+	Xmlns   string `xml:"xmlns,attr"`
 	Value   string `xml:",chardata"`
 }
 
@@ -611,6 +619,7 @@ func buildGetPropertiesPayload(s *Server, ClientRequestHandle *string, namespace
 	for i, name := range PropertyOptions.PropertyNames {
 		propertyNames[i] = xmlPropertyName{
 			XMLName: xml.Name{Local: namespace + ":PropertyNames"},
+			Xmlns:   opcNamespace,
 			Value:   name,
 		}
 	}
