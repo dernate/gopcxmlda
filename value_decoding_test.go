@@ -664,3 +664,38 @@ func TestWriteArrayOfAnyType(t *testing.T) {
 		})
 	}
 }
+
+// TestWriteDateAndTimeForms pins down that a time.Time forced to the type date or time is
+// written in the lexical form of that type, not as a dateTime, and that values read as
+// date or time can be written back.
+func TestWriteDateAndTimeForms(t *testing.T) {
+	cest := time.FixedZone("CEST", 2*3600)
+	cases := []struct {
+		typ   string
+		value time.Time
+		text  string
+		want  time.Time
+	}{
+		{"date", time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), "2026-09-25Z", time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)},
+		{"date", time.Date(2026, 9, 25, 0, 0, 0, 0, cest), "2026-09-25+02:00", time.Date(2026, 9, 25, 0, 0, 0, 0, cest)},
+		{"date", time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC), "2026-09-25Z", time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)},
+		{"time", time.Date(0, 1, 1, 15, 38, 6, 0, time.UTC), "15:38:06Z", time.Date(0, 1, 1, 15, 38, 6, 0, time.UTC)},
+		{"time", time.Date(0, 1, 1, 15, 38, 6, 500000000, cest), "15:38:06.5+02:00", time.Date(0, 1, 1, 15, 38, 6, 500000000, cest)},
+		{"time", time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC), "15:38:06Z", time.Date(0, 1, 1, 15, 38, 6, 0, time.UTC)},
+		{"dateTime", time.Date(2026, 9, 25, 15, 38, 6, 0, cest), "2026-09-25T15:38:06+02:00", time.Date(2026, 9, 25, 15, 38, 6, 0, cest)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.typ+"/"+tc.text, func(t *testing.T) {
+			element, decoded := writeAndDecode(t, TValue{Type: tc.typ, Value: tc.value})
+			if want := `<ns1:Value xsi:type="xsd:` + tc.typ + `">` + tc.text + `</ns1:Value>`; element != want {
+				t.Errorf("expected %s, got %s", want, element)
+			}
+			if !isEqualTime(decoded.Value, tc.want) {
+				t.Errorf("expected %v after the round trip, got %#v", tc.want, decoded.Value)
+			}
+			if again, _ := writeAndDecode(t, decoded); again != element {
+				t.Errorf("expected the read value to be written back as %s, got %s", element, again)
+			}
+		})
+	}
+}
