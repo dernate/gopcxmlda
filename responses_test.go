@@ -3,6 +3,7 @@ package gopcxmlda
 import (
 	"context"
 	"errors"
+	"html"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -634,5 +635,213 @@ func TestReadRejectsResponseWithEmptyNumber(t *testing.T) {
 	}
 	if !reflect.DeepEqual(r, TRead{}) {
 		t.Errorf("expected a zero response, got %+v", r)
+	}
+}
+
+// callsWithItems lists the calls whose responses hold items. body puts two items, given by
+// their attributes and content, into a response of the call; do makes the call and returns
+// the response, the items in it and the error.
+var callsWithItems = map[string]struct {
+	body func(attrs, content, otherAttrs, otherContent string) string
+	do   func(s *Server, items []TItem) (interface{}, []TItem, error)
+}{
+	"Read": {
+		func(a, c, oa, oc string) string {
+			return `<ReadResponse ` + valueNamespaces + `><RItemList><Items ` + a + `>` + c + `</Items><Items ` + oa + `>` + oc +
+				`</Items></RItemList></ReadResponse>`
+		},
+		func(s *Server, items []TItem) (interface{}, []TItem, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Read(context.Background(), items, &crh, &cih, "", nil)
+			return r, r.Response.ItemList.Items, err
+		},
+	},
+	"Write": {
+		func(a, c, oa, oc string) string {
+			return `<WriteResponse ` + valueNamespaces + `><RItemList><Items ` + a + `>` + c + `</Items><Items ` + oa + `>` + oc +
+				`</Items></RItemList></WriteResponse>`
+		},
+		func(s *Server, items []TItem) (interface{}, []TItem, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Write(context.Background(), items, &crh, &cih, "", map[string]interface{}{"ReturnValuesOnReply": true})
+			return r, r.Response.ItemList.Items, err
+		},
+	},
+	"Subscribe": {
+		func(a, c, oa, oc string) string {
+			return `<SubscribeResponse ` + valueNamespaces + ` ServerSubHandle="sub-7"><RItemList><Items><ItemValue ` + a + `>` + c +
+				`</ItemValue></Items><Items><ItemValue ` + oa + `>` + oc + `</ItemValue></Items></RItemList></SubscribeResponse>`
+		},
+		func(s *Server, items []TItem) (interface{}, []TItem, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Subscribe(context.Background(), items, &crh, &cih, "", true, 0, nil)
+			var got []TItem
+			for _, item := range r.Response.ItemList.Items {
+				got = append(got, item.ItemValue)
+			}
+			return r, got, err
+		},
+	},
+	"SubscriptionPolledRefresh": {
+		func(a, c, oa, oc string) string {
+			return `<SubscriptionPolledRefreshResponse ` + valueNamespaces + `><RItemList SubscriptionHandle="sub-7"><Items ` + a + `>` + c +
+				`</Items><Items ` + oa + `>` + oc + `</Items></RItemList></SubscriptionPolledRefreshResponse>`
+		},
+		func(s *Server, _ []TItem) (interface{}, []TItem, error) {
+			crh := ""
+			r, err := s.SubscriptionPolledRefresh(context.Background(), "sub-7", 0, "", &crh, nil, TServerTime{})
+			return r, r.Response.ItemList.Items, err
+		},
+	},
+}
+
+// failedAndGoodItem is the request belonging to the responses of callsWithItems.
+var failedAndGoodItem = []TItem{
+	{ItemName: "Plant/B", Value: TValue{Value: 1.5}}, {ItemName: "Plant/Power", Value: TValue{Value: 74}},
+}
+
+// TestEmptyNumberOfFailedItemIsNil checks that an empty number or boolean on an item with
+// an error code is no value and keeps the response, with everything else in it.
+func TestEmptyNumberOfFailedItemIsNil(t *testing.T) {
+	check := func(t *testing.T, call, resultID, typ, content string) {
+		t.Helper()
+		c := callsWithItems[call]
+		s := bodyServer(t, c.body(`ItemName="Plant/B" ResultID="`+resultID+`"`,
+			`<Value xsi:type="xsd:`+typ+`">`+content+`</Value><Quality QualityField="bad"/>`,
+			`ItemName="Plant/Power"`, `<Value xsi:type="xsd:int">74</Value>`))
+		response, items, err := c.do(s, failedAndGoodItem)
+		var opcErr *OpcResponseError
+		if !errors.As(err, &opcErr) {
+			t.Fatalf("expected an *OpcResponseError, got: %v", err)
+		}
+		if opcErr.Id != items[0].Error || len(opcErr.Items) != 1 || opcErr.Items[0].ItemName != "Plant/B" {
+			t.Errorf("expected the error to report Plant/B, got %+v", opcErr)
+		}
+		want := []TItem{
+			// The same Type and Namespace as with xsi:nil="true", see TestValueDecodesNil.
+			{ItemName: "Plant/B", Error: items[0].Error, Value: TValue{Type: typ, Namespace: "xsd"},
+				Quality: TQuality{QualityField: "bad", LimitField: "none", VendorField: "0"}},
+			{ItemName: "Plant/Power", Value: TValue{Type: "int", Namespace: "xsd", Value: 74}},
+		}
+		if !strings.Contains(html.UnescapeString(resultID), items[0].Error) || !reflect.DeepEqual(items, want) {
+			t.Errorf("expected %+v, got %+v", want, items)
+		}
+		if subscribe, ok := response.(TSubscribe); ok && subscribe.Response.ServerSubHandle != "sub-7" {
+			t.Errorf("expected the ServerSubHandle to be kept, got %q", subscribe.Response.ServerSubHandle)
+		}
+	}
+	for call := range callsWithItems {
+		t.Run(call, func(t *testing.T) { check(t, call, "E_FAIL", "double", "") })
+	}
+	for typ := range numericAndBooleanTypes {
+		t.Run(typ, func(t *testing.T) { check(t, "Read", "E_FAIL", typ, "") })
+	}
+	t.Run("whitespace content", func(t *testing.T) { check(t, "Read", "E_FAIL", "int", " \r\n\t ") })
+	t.Run("comment", func(t *testing.T) { check(t, "Read", "E_FAIL", "int", "<!-- none -->") })
+	for _, resultID := range []string{"ns1:E_BADTYPE", "&#10; ns1:E_FAIL ", "VENDOR_CODE", "s_lower"} {
+		t.Run("ResultID "+resultID, func(t *testing.T) { check(t, "Read", resultID, "double", "") })
+	}
+	t.Run("ResultID after another attribute named so", func(t *testing.T) {
+		// Whatever TItem.Error holds decides, so that the call can't succeed with a nil value.
+		check(t, "Read", `S_CLAMP" ns1:ResultID="E_FAIL`, "double", "")
+	})
+}
+
+// TestFailedItemStaysFailFastOtherwise pins down that TestEmptyNumberOfFailedItemIsNil
+// describes the only exception: everything else that can't be decoded, on a failed item or
+// not, still discards the response.
+func TestFailedItemStaysFailFastOtherwise(t *testing.T) {
+	const emptyDouble = `<Value xsi:type="xsd:double"/>`
+	for name, tc := range map[string]struct{ attrs, value string }{
+		"no ResultID":               {``, emptyDouble},
+		"empty ResultID":            {`ResultID=""`, emptyDouble},
+		"success code":              {`ResultID="S_CLAMP"`, emptyDouble},
+		"padded success code":       {`ResultID=" ns1:S_CLAMP&#10;"`, emptyDouble},
+		"garbage number":            {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:double">abc</Value>`},
+		"garbage boolean":           {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:boolean">abc</Value>`},
+		"child element":             {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:int"><int>5</int></Value>`},
+		"empty array element":       {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfDouble"><double/></Value>`},
+		"empty anyType element":     {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfAnyType"><anyType xsi:type="xsd:int"/></Value>`},
+		"empty dateTime":            {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:dateTime"/>`},
+		"empty date":                {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:date"/>`},
+		"empty time":                {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:time"/>`},
+		"no type":                   {`ResultID="E_FAIL"`, `<Value/>`},
+		"other item without a code": {`ResultID="E_FAIL"/><Items ItemName="Plant/C"`, emptyDouble},
+	} {
+		for call, c := range callsWithItems {
+			if call == "Subscribe" && name == "other item without a code" {
+				continue // its items are nested one level deeper
+			}
+			t.Run(name+"/"+call, func(t *testing.T) {
+				s := bodyServer(t, c.body(`ItemName="Plant/B" `+tc.attrs, tc.value,
+					`ItemName="Plant/Power"`, `<Value xsi:type="xsd:int">74</Value>`))
+				response, _, err := c.do(s, failedAndGoodItem)
+				var opcErr *OpcResponseError
+				if err == nil || errors.As(err, &opcErr) {
+					t.Fatalf("expected a decoding error, got: %v", err)
+				}
+				if !reflect.ValueOf(response).IsZero() {
+					t.Errorf("expected a zero response, got %+v", response)
+				}
+			})
+		}
+	}
+}
+
+// TestEmptyNumberOfFailedPropertyIsNil is TestEmptyNumberOfFailedItemIsNil for the
+// properties in the responses of Browse and GetProperties, which have a ResultID each.
+func TestEmptyNumberOfFailedPropertyIsNil(t *testing.T) {
+	calls := map[string]func(t *testing.T, properties string) (interface{}, []TProperties, error){
+		"Browse": func(t *testing.T, properties string) (interface{}, []TProperties, error) {
+			s := bodyServer(t, `<BrowseResponse `+valueNamespaces+`><Elements ItemName="Plant/B">`+properties+`</Elements></BrowseResponse>`)
+			crh := ""
+			r, err := s.Browse(context.Background(), "", &crh, "", TBrowseOptions{})
+			if len(r.Response.Elements) == 0 {
+				return r, nil, err
+			}
+			return r, r.Response.Elements[0].Properties, err
+		},
+		"GetProperties": func(t *testing.T, properties string) (interface{}, []TProperties, error) {
+			s := bodyServer(t, `<GetPropertiesResponse `+valueNamespaces+`><PropertyLists ItemName="Plant/B">`+properties+`</PropertyLists></GetPropertiesResponse>`)
+			crh := ""
+			r, err := s.GetProperties(context.Background(), []TItem{{ItemName: "Plant/B"}}, TPropertyOptions{}, &crh, "")
+			if len(r.Response.PropertyList) == 0 {
+				return r, nil, err
+			}
+			return r, r.Response.PropertyList[0].Properties, err
+		},
+	}
+	const other = `<Properties Name="scanRate" Description="Scan rate"><Value xsi:type="xsd:float">100</Value></Properties>`
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			_, properties, err := call(t, `<Properties Name="value" ResultID="E_WRITEONLY"><Value xsi:type="xsd:double"/></Properties>`+other)
+			var opcErr *OpcResponseError
+			if !errors.As(err, &opcErr) || opcErr.Id != "E_WRITEONLY" {
+				t.Fatalf("expected an *OpcResponseError for E_WRITEONLY, got: %v", err)
+			}
+			want := []TProperties{
+				{Name: "value", ResultId: "E_WRITEONLY", Value: TValue{Type: "double", Namespace: "xsd"}},
+				{Name: "scanRate", Description: "Scan rate", Value: TValue{Type: "float", Namespace: "xsd", Value: float32(100)}},
+			}
+			if !reflect.DeepEqual(properties, want) {
+				t.Errorf("expected %+v, got %+v", want, properties)
+			}
+		})
+		for what, property := range map[string]string{
+			"no ResultID":    `<Properties Name="value"><Value xsi:type="xsd:double"/></Properties>`,
+			"success code":   `<Properties Name="value" ResultID="S_CLAMP"><Value xsi:type="xsd:double"/></Properties>`,
+			"garbage number": `<Properties Name="value" ResultID="E_FAIL"><Value xsi:type="xsd:double">abc</Value></Properties>`,
+		} {
+			t.Run(name+"/"+what, func(t *testing.T) {
+				response, _, err := call(t, property+other)
+				var opcErr *OpcResponseError
+				if err == nil || errors.As(err, &opcErr) {
+					t.Fatalf("expected a decoding error, got: %v", err)
+				}
+				if !reflect.ValueOf(response).IsZero() {
+					t.Errorf("expected a zero response, got %+v", response)
+				}
+			})
+		}
 	}
 }

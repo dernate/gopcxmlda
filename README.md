@@ -135,15 +135,22 @@ for _, item := range readResponse.Response.ItemList.Items {
 ```
 
 An item's `Value.Value` is `nil` if the server returned no value for it or a null value
-(`xsi:nil="true"`), e.g. for a write-only item. Check for `nil` before using a type
-assertion that panics. The same applies to the values returned by `Subscribe`,
-`SubscriptionPolledRefresh`, `Browse` and `GetProperties`.
+(`xsi:nil="true"`), e.g. for a write-only item, and in the case of a failed item described
+below. Check for `nil` before using a type assertion that panics. The same applies to the
+values returned by `Subscribe`, `SubscriptionPolledRefresh`, `Browse` and `GetProperties`.
 
 A number or boolean that the server sends empty without `xsi:nil="true"` is not read as 0
 or `false`: the call returns an error and nothing of the response. The same holds for an
 empty element of a numeric or boolean array, even one marked `xsi:nil`.
 
-A value that can't be decoded, for this or any other reason, discards the whole response.
+The exception is an item, or a property in `Browse` and `GetProperties`, whose own
+`ResultID` is an error code (see [Errors](#errors)). The server has then already said that
+there may be no useful value, so an empty number or boolean gives a `nil` value: the
+response is kept and returned along with the `*OpcResponseError`. The exception does not
+extend to empty elements of an array, to other types such as `dateTime`, or to content that
+isn't empty but invalid.
+
+Any other value that can't be decoded, for whatever reason, discards the whole response.
 This applies to `Write`, `Subscribe` and `SubscriptionPolledRefresh` as well, where the
 server has already acted by then: the values are written, the subscription is created
 (its `ServerSubHandle` is lost with the response), or the changes are delivered.
