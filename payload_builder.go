@@ -564,14 +564,17 @@ func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace str
 	return marshalPayload(namespace, body)
 }
 
+// calcHoldTime returns the HoldTime of a SubscriptionPolledRefresh: subscriptionPingRate
+// milliseconds after the server time, or after the client time if UseClientTime is set.
+// It keeps fractional seconds, as the server waits for this absolute time.
 func calcHoldTime(subscriptionPingRate uint, ServerTime TServerTime) (string, error) {
 	if ServerTime.UseClientTime {
 		now := time.Now()
 		next := now.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-		return next.Format(time.RFC3339), nil
+		return next.Format(time.RFC3339Nano), nil
 	}
 	next := ServerTime.ServerTime.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-	return next.Format(time.RFC3339), nil
+	return next.Format(time.RFC3339Nano), nil
 }
 
 type xmlItemID struct {
