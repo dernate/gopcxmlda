@@ -5,7 +5,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"math"
-	"math/big"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -346,7 +345,9 @@ const xmlWhitespace = " \t\r\n"
 
 // formatXsdScalar renders a single value in the lexical form of the XML Schema type typ.
 // For decimal, a result that is no decimal literal, apart from surrounding XML whitespace,
-// is an error, whatever the Go type. The text itself is returned unchanged.
+// is an error, whatever the Go type: only float32 and float64 are converted to fixed-point
+// notation, any other value has to come out as a decimal literal by itself. The text
+// itself is returned unchanged.
 func formatXsdScalar(typ string, value interface{}) (string, error) {
 	text, err := formatXsdText(typ, value)
 	if err == nil && typ == "decimal" && !decimalLiteral.MatchString(strings.Trim(text, xmlWhitespace)) {
@@ -375,20 +376,9 @@ func formatXsdText(typ string, value interface{}) (string, error) {
 		return formatXsdFloat(typ, v, 64)
 	case []byte:
 		return base64.StdEncoding.EncodeToString(v), nil
-	case *big.Float:
-		if typ == "decimal" || integerTypes[typ] && v.IsInt() {
-			return v.Text('f', -1), nil
-		}
+	default:
+		return fmt.Sprintf("%v", value), nil
 	}
-	// Named float types are written like float32 and float64. Forced to an integer type,
-	// only their whole numbers are; anything else stays in the type's own text form.
-	if rv := reflect.ValueOf(value); rv.Kind() == reflect.Float32 || rv.Kind() == reflect.Float64 {
-		bitSize := rv.Type().Bits()
-		if typ == "decimal" || typ == "float" || typ == "double" || integerTypes[typ] && isWhole(rv.Float()) {
-			return formatXsdFloat(typ, rv.Float(), bitSize)
-		}
-	}
-	return fmt.Sprintf("%v", value), nil
 }
 
 func isWhole(f float64) bool {
