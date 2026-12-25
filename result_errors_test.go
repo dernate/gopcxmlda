@@ -583,3 +583,53 @@ func TestErrorIdPrefersTheErrorsElement(t *testing.T) {
 		t.Errorf("expected Id E_FAIL, got %q", opcErr.Id)
 	}
 }
+
+// TestResultIDIgnoresSurroundingWhitespace checks that whitespace around a ResultID, which
+// is an xsd:QName (WSDL, p. 86), doesn't turn a success code into an error code or keep two
+// IDs from matching. The strings the caller sees stay as sent.
+func TestResultIDIgnoresSurroundingWhitespace(t *testing.T) {
+	write := func(t *testing.T, resultID string) (TWrite, error) {
+		t.Helper()
+		s := bodyServer(t, `<WriteResponse><RItemList><Items ItemName="Setpoint" ResultID="`+resultID+`"/></RItemList></WriteResponse>`)
+		crh, cih := "", []string(nil)
+		return s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}}}, &crh, &cih, "", nil)
+	}
+	t.Run("success code", func(t *testing.T) {
+		response, err := write(t, " S_CLAMP ")
+		if err != nil {
+			t.Fatalf("expected no error, got: %v", err)
+		}
+		results := response.ItemResults()
+		if len(results) != 1 || results[0].ResultID != " S_CLAMP " || results[0].Failed() {
+			t.Errorf("expected one result, as sent and not failed, got %+v", results)
+		}
+	})
+	t.Run("error code", func(t *testing.T) {
+		response, err := write(t, "&#x9; ns1:E_READONLY&#xD;&#xA;")
+		var opcErr *OpcResponseError
+		if !errors.As(err, &opcErr) {
+			t.Fatalf("expected an *OpcResponseError, got: %v", err)
+		}
+		results := response.ItemResults()
+		if len(results) != 1 || !results[0].Failed() || !SameResultID(results[0].ResultID, "E_READONLY") {
+			t.Errorf("expected one failed E_READONLY result, got %+v", results)
+		}
+	})
+	t.Run("SameResultID", func(t *testing.T) {
+		for _, pair := range [][2]string{
+			{" S_CLAMP ", "S_CLAMP"}, {"S_CLAMP", "\t\r\nS_CLAMP\n"}, {" ns1:S_CLAMP", "ns2:S_CLAMP "},
+		} {
+			if !SameResultID(pair[0], pair[1]) {
+				t.Errorf("expected %q and %q to be the same", pair[0], pair[1])
+			}
+		}
+	})
+	t.Run("Failed", func(t *testing.T) {
+		if (ItemResult{ResultID: " S_CLAMP"}).Failed() {
+			t.Error("expected a padded success code not to count as failed")
+		}
+		if !(ItemResult{ResultID: " E_FAIL "}).Failed() {
+			t.Error("expected a padded error code to count as failed")
+		}
+	})
+}

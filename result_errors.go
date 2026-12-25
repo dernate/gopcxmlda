@@ -37,11 +37,16 @@ func (r ItemResult) Failed() bool {
 
 // SameResultID reports whether two ResultIDs denote the same code, comparing their
 // local names: "E_FAIL", "ns1:E_FAIL" and "ns7:E_FAIL" are all the same ResultID.
+// Surrounding whitespace is ignored.
 func SameResultID(a, b string) bool {
 	return resultIDLocalName(a) == resultIDLocalName(b)
 }
 
+// resultIDLocalName returns the part of a ResultID after the prefix, ignoring surrounding
+// whitespace: the WSDL declares ResultID as an xsd:QName (p. 86), whose whitespace facet in
+// XML Schema Part 2 is "collapse".
 func resultIDLocalName(resultID string) string {
+	resultID = strings.Trim(resultID, xmlWhitespace)
 	if _, local, ok := strings.Cut(resultID, ":"); ok {
 		return local
 	}
