@@ -552,3 +552,34 @@ func TestResultIDAloneDecidesAboutTheError(t *testing.T) {
 		})
 	}
 }
+
+// TestErrorsEntryWithoutIDDoesNotHideALaterCode checks that an <Errors> element with an
+// empty ID is skipped, not taken as the end of the search for an error code.
+func TestErrorsEntryWithoutIDDoesNotHideALaterCode(t *testing.T) {
+	s := bodyServer(t, `<GetStatusResponse><Errors ID=""/><Errors ID="E_FAIL"/></GetStatusResponse>`)
+	crh := ""
+	_, err := s.GetStatus(context.Background(), &crh, "")
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) {
+		t.Fatalf("expected an *OpcResponseError, got: %v", err)
+	}
+	if opcErr.Id != "E_FAIL" {
+		t.Errorf("expected Id E_FAIL, got %q", opcErr.Id)
+	}
+}
+
+// TestErrorIdPrefersTheErrorsElement checks which code names the error if an <Errors>
+// element and an item disagree: the one of the <Errors> element.
+func TestErrorIdPrefersTheErrorsElement(t *testing.T) {
+	s := bodyServer(t, `<ReadResponse><RItemList><Items ItemName="Power" ResultID="E_WRITEONLY"/></RItemList>`+
+		`<Errors ID="E_FAIL"/></ReadResponse>`)
+	crh, cih := "", []string(nil)
+	_, err := s.Read(context.Background(), []TItem{{ItemName: "Power"}}, &crh, &cih, "", nil)
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) {
+		t.Fatalf("expected an *OpcResponseError, got: %v", err)
+	}
+	if opcErr.Id != "E_FAIL" {
+		t.Errorf("expected Id E_FAIL, got %q", opcErr.Id)
+	}
+}
