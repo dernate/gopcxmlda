@@ -262,7 +262,7 @@ func TestCalcHoldTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := serverTime.Add(1500 * time.Millisecond).Format(time.RFC3339); got != want {
+	if want := serverTime.Add(1500 * time.Millisecond).Format(time.RFC3339Nano); got != want {
 		t.Fatalf("expected HoldTime %s based on the server time, got %s", want, got)
 	}
 
@@ -277,6 +277,21 @@ func TestCalcHoldTime(t *testing.T) {
 	}
 	if parsed.Before(before.Add(60*time.Second)) || parsed.After(time.Now().Add(61*time.Second)) {
 		t.Fatalf("expected HoldTime about 60s after the client time, got %s", got)
+	}
+}
+
+// TestCalcHoldTimeKeepsFractionalSeconds pins down that the HoldTime isn't truncated to
+// whole seconds, which would make the server hold for up to 999 ms less than asked, or
+// not at all: the HoldTime is an xsd:dateTime, an absolute time the server waits for
+// (p. 13, section 2.5.2; p. 62, section 3.6.1).
+func TestCalcHoldTimeKeepsFractionalSeconds(t *testing.T) {
+	serverTime := time.Date(2026, 9, 25, 12, 0, 0, 750_000_000, time.UTC)
+	got, err := calcHoldTime(200, TServerTime{ServerTime: serverTime})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2026-09-25T12:00:00.95Z"; got != want {
+		t.Fatalf("expected HoldTime %s, got %s", want, got)
 	}
 }
 
