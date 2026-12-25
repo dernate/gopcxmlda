@@ -612,3 +612,55 @@ func TestWriteNamesArrayElementsAfterDeclaredType(t *testing.T) {
 		})
 	}
 }
+
+// TestWriteArrayOfAnyType pins down the structure the specification shows for an
+// ArrayOfAnyType: <anyType> elements which each carry their own xsi:type, qualified like
+// that of a top-level value, and which may be arrays themselves.
+func TestWriteArrayOfAnyType(t *testing.T) {
+	ts := time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC)
+	const open, end = `<ns1:Value xsi:type="ns1:ArrayOfAnyType">`, `</ns1:Value>`
+	cases := []struct {
+		name  string
+		value interface{}
+		want  string
+		again []interface{}
+	}{
+		{"scalars", []interface{}{1, "x<y", 2.5, true, ts, []byte{1, 2, 3}},
+			`<ns1:anyType xsi:type="xsd:int">1</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:string">x&lt;y</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:double">2.5</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:boolean">true</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:dateTime">2026-09-25T15:38:06Z</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:base64Binary">AQID</ns1:anyType>`,
+			[]interface{}{1, "x<y", 2.5, true, ts, []byte{1, 2, 3}}},
+		{"nested typed slice", []interface{}{"x", []int{2, 3}},
+			`<ns1:anyType xsi:type="xsd:string">x</ns1:anyType>` +
+				`<ns1:anyType xsi:type="ns1:ArrayOfInt"><ns1:int>2</ns1:int><ns1:int>3</ns1:int></ns1:anyType>`,
+			[]interface{}{"x", []interface{}{2, 3}}},
+		{"nested []interface{}", []interface{}{[]interface{}{1, []interface{}{"y"}}},
+			`<ns1:anyType xsi:type="ns1:ArrayOfAnyType">` +
+				`<ns1:anyType xsi:type="xsd:int">1</ns1:anyType>` +
+				`<ns1:anyType xsi:type="ns1:ArrayOfAnyType"><ns1:anyType xsi:type="xsd:string">y</ns1:anyType></ns1:anyType>` +
+				`</ns1:anyType>`,
+			[]interface{}{[]interface{}{1, []interface{}{"y"}}}},
+		{"typed slice", []int{1, 2},
+			`<ns1:anyType xsi:type="xsd:int">1</ns1:anyType><ns1:anyType xsi:type="xsd:int">2</ns1:anyType>`,
+			[]interface{}{1, 2}},
+		{"empty", []interface{}{}, ``, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			element, decoded := writeAndDecode(t, TValue{Type: "ArrayOfAnyType", Value: tc.value})
+			if want := open + tc.want + end; element != want {
+				t.Errorf("expected %s, got %s", want, element)
+			}
+			if !reflect.DeepEqual(decoded.Value, tc.again) {
+				t.Errorf("expected %#v after the round trip, got %#v", tc.again, decoded.Value)
+			}
+			// A value as returned by Read can be written back.
+			if _, again := writeAndDecode(t, decoded); !reflect.DeepEqual(again, decoded) {
+				t.Errorf("expected %#v after writing the read value back, got %#v", decoded, again)
+			}
+		})
+	}
+}

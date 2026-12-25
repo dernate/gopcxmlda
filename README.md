@@ -150,6 +150,10 @@ one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array
 `decimal` elements. A value returned by `Read` is written back in its own type if its
 `Type` is kept.
 
+To write values of different types as one array, set `Type: "ArrayOfAnyType"` with a
+`[]interface{}`. Each element is sent in the type inferred from its Go type; an element
+may be a slice itself, a nested `[]interface{}` is sent as a nested `ArrayOfAnyType`.
+
 ### Subscribe
 ```go
 items := []TItem{

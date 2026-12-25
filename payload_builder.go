@@ -230,8 +230,10 @@ var arrayElementTypes = map[string]string{
 
 // xmlWriteValue renders the <namespace:Value xsi:type="..."> element of a Write item,
 // either as scalar text content or, for slice/array values, as one sub-element per entry,
-// named by the array type (e.g. <namespace:int>1</namespace:int> in an ArrayOfInt). Implementing xml.Marshaler here
-// (instead of building the element by hand) ensures the value content is escaped.
+// named by the array type (e.g. <namespace:int>1</namespace:int> in an ArrayOfInt).
+// The elements of an ArrayOfAnyType are <namespace:anyType xsi:type="..."> instead, see
+// encodeAnyType. Implementing xml.Marshaler here (instead of building the element by hand)
+// ensures the value content is escaped.
 type xmlWriteValue struct {
 	XMLName   xml.Name
 	Namespace string
@@ -251,6 +253,12 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 		rv := reflect.ValueOf(v.Value)
 		for i := 0; i < rv.Len(); i++ {
 			elem := rv.Index(i).Interface()
+			if v.Type == "ArrayOfAnyType" {
+				if err := v.encodeAnyType(e, elem); err != nil {
+					return err
+				}
+				continue
+			}
 			elemType, err := getOpcXmlDaType(elem)
 			if err != nil {
 				return err
@@ -271,6 +279,25 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 	}
 
 	return e.EncodeToken(start.End())
+}
+
+// encodeAnyType renders an element of an ArrayOfAnyType: like a <Value> of its own, with an
+// xsi:type inferred from the element's Go type. A nested []interface{} - what decoding any
+// nested array produces - becomes a nested ArrayOfAnyType.
+func (v xmlWriteValue) encodeAnyType(e *xml.Encoder, elem interface{}) error {
+	elemType := "ArrayOfAnyType"
+	if _, ok := elem.([]interface{}); !ok {
+		var err error
+		if elemType, err = getOpcXmlDaType(elem); err != nil {
+			return err
+		}
+	}
+	return e.Encode(xmlWriteValue{
+		XMLName:   xml.Name{Local: v.Namespace + ":anyType"},
+		Namespace: v.Namespace,
+		Type:      elemType,
+		Value:     elem,
+	})
 }
 
 // writeTypeQName returns the xsi:type of a written value. Only the ArrayOf* types are
