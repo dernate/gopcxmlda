@@ -738,6 +738,10 @@ func TestEmptyNumberOfFailedItemIsNil(t *testing.T) {
 	}
 	t.Run("whitespace content", func(t *testing.T) { check(t, "Read", "E_FAIL", "int", " \r\n\t ") })
 	t.Run("comment", func(t *testing.T) { check(t, "Read", "E_FAIL", "int", "<!-- none -->") })
+	t.Run("empty second Value", func(t *testing.T) {
+		// Of two <Value> elements the last one counts, so the content of the first is gone.
+		check(t, "Read", "E_FAIL", "int", `5</Value><Value xsi:type="xsd:int">`)
+	})
 	for _, resultID := range []string{"ns1:E_BADTYPE", "&#10; ns1:E_FAIL ", "VENDOR_CODE", "s_lower"} {
 		t.Run("ResultID "+resultID, func(t *testing.T) { check(t, "Read", resultID, "double", "") })
 	}
@@ -754,6 +758,7 @@ func TestFailedItemStaysFailFastOtherwise(t *testing.T) {
 	const emptyDouble = `<Value xsi:type="xsd:double"/>`
 	for name, tc := range map[string]struct{ attrs, value string }{
 		"no ResultID":               {``, emptyDouble},
+		"empty second Value":        {``, `<Value xsi:type="xsd:double">1</Value>` + emptyDouble},
 		"empty ResultID":            {`ResultID=""`, emptyDouble},
 		"success code":              {`ResultID="S_CLAMP"`, emptyDouble},
 		"padded success code":       {`ResultID=" ns1:S_CLAMP&#10;"`, emptyDouble},

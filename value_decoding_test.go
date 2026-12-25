@@ -1068,6 +1068,10 @@ func TestDateTimeForms(t *testing.T) {
 		{typ: "time", text: "25:00:00"},
 		{typ: "time", text: "2026-03-01T24:00:00"},
 		{typ: "time", text: "T24:00:00"},
+		// Nothing may precede the time of day of an xsd:time.
+		{typ: "time", text: "124:00:00"},
+		{typ: "time", text: "-24:00:00"},
+		{typ: "time", text: "2026-03-01 24:00:00"},
 	} {
 		t.Run(tc.typ+"/"+tc.text, func(t *testing.T) {
 			v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:`+tc.typ+`">`+tc.text+`</Value>`)

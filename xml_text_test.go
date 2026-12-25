@@ -268,7 +268,7 @@ func answeringServer(t *testing.T, request *[]byte) *Server {
 func TestTextXMLCanCarryArrivesUnchanged(t *testing.T) {
 	var request []byte
 	s := answeringServer(t, &request)
-	good := []string{"a\tb", "a\nb", "a\rb", "a\r\nb", "a\ufffdb", "ü", "€", "漢", "😀", "a\u0085b", `<&>"'`, "  padded  ",
+	good := []string{"a\tb", "a\nb", "a\rb", "a\r\nb", "a\ufffdb", "a\x7fb", "ü", "€", "漢", "😀", "a\u0085b", `<&>"'`, "  padded  ",
 		"\ud7ff\ue000\U00010000\U0010ffff"}
 	for _, position := range textPositions() {
 		// A namespace is a prefix, which takes far fewer characters.
@@ -330,7 +330,7 @@ func TestOptionKeys(t *testing.T) {
 					t.Errorf("key %q: server contacted", key)
 				}
 			}
-			for _, key := range []string{"Kü", "Vendor.Option-1_x", "_a", "漢"} {
+			for _, key := range []string{"Kü", "Vendor.Option-1_x", "_a", "漢", "xmlns:demo", "demo:Flag"} {
 				request = nil
 				if err := call(map[string]interface{}{key: "v"}); err != nil {
 					t.Errorf("key %q: %v", key, err)
