@@ -177,9 +177,9 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // sent as an xsd:dateTime in UTC.
 //
 // This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
-// The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. Read and
-// Write also replace a "LocaleID" key with Server.LocaleID, even if that is empty;
-// Subscribe and SubscriptionPolledRefresh let the key take precedence.
+// The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. A
+// "LocaleID" key takes precedence over Server.LocaleID; it is sent even if it is empty,
+// which asks for the invariant locale of the specification.
 //
 // Data freshness (MaxAge):
 //
