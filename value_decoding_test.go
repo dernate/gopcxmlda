@@ -1084,3 +1084,47 @@ func TestDateTimeForms(t *testing.T) {
 		})
 	}
 }
+
+// TestXsiTypeIgnoresSurroundingWhitespace checks that whitespace around an xsi:type, which
+// XML Schema collapses for a QName, is not part of the type or its prefix.
+func TestXsiTypeIgnoresSurroundingWhitespace(t *testing.T) {
+	for name, tc := range map[string]struct {
+		xsiType, content string
+		want             TValue
+	}{
+		"trailing space":      {"xsd:int ", "5", TValue{Type: "int", Namespace: "xsd", Value: 5}},
+		"trailing line break": {"xsd:int\r\n", "5", TValue{Type: "int", Namespace: "xsd", Value: 5}},
+		"character reference": {"xsd:int&#13;&#10;", "5", TValue{Type: "int", Namespace: "xsd", Value: 5}},
+		"leading space":       {" xsd:int", "5", TValue{Type: "int", Namespace: "xsd", Value: 5}},
+		"leading tab":         {"\txsd:int", "5", TValue{Type: "int", Namespace: "xsd", Value: 5}},
+		"unprefixed":          {" string\n", "a", TValue{Type: "string", Value: "a"}},
+		"undeclared prefix":   {" x:int ", "5", TValue{Type: "int", Namespace: "x", Value: 5}},
+		"null value":          {" xsd:int ", "", TValue{Type: "int", Namespace: "xsd"}},
+		"array": {" ns1:ArrayOfInt ", "<int>1</int><int>2</int>",
+			TValue{Type: "ArrayOfInt", Namespace: "ns1", Value: []interface{}{1, 2}}},
+		"ArrayOfAnyType elements": {" ns1:ArrayOfAnyType ", `<anyType xsi:type="xsd:int ">1</anyType><anyType xsi:type="&#10; ns1:ArrayOfInt">` +
+			`<int>2</int></anyType>`, TValue{Type: "ArrayOfAnyType", Namespace: "ns1", Value: []interface{}{1, []interface{}{2}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nilAttr := ""
+			if tc.want.Value == nil {
+				nilAttr = ` xsi:nil="true"`
+			}
+			v, err := decodeValue(t, `<Value `+valueNamespaces+nilAttr+` xsi:type="`+tc.xsiType+`">`+tc.content+`</Value>`)
+			if err != nil || !reflect.DeepEqual(v, tc.want) {
+				t.Errorf("expected %#v, got %#v, %v", tc.want, v, err)
+			}
+		})
+	}
+
+	// Only surrounding XML whitespace is ignored; a no-break space is none.
+	// "xsd :int" used to be accepted, with the Namespace "xsd ".
+	for _, xsiType := range []string{"xsd: int", "xsd :int", "xsd:&#10;int", "xsd : int", "xsd:in t", " ", " : ", "xsd: ",
+		"xsd:int&#160;", " xsd:gYear "} {
+		t.Run("rejected/"+xsiType, func(t *testing.T) {
+			if v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="`+xsiType+`">5</Value>`); err == nil {
+				t.Errorf("expected an error, got %#v", v)
+			}
+		})
+	}
+}
