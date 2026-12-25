@@ -188,6 +188,10 @@ subscribeResponse, err := s.Subscribe(context.Background(), items, ClientRequest
 `Options`, so that texts come in that language. A `"LocaleID"` key in the options map
 takes precedence.
 
+`Subscribe` returns an error without contacting the server if the subscription ping rate
+or an item's `RequestedSamplingRate` exceeds `math.MaxInt32`, or if an item's `DeadBand`
+is not between 0 and 100 (percent).
+
 ### GetProperties
 ```go
 items := []TItem{
