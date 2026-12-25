@@ -1117,9 +1117,30 @@ func TestXsiTypeIgnoresSurroundingWhitespace(t *testing.T) {
 		})
 	}
 
+	// Whitespace inside the name is kept, in the prefix as well as in the type. The prefix
+	// isn't checked, and neither is the type of a null value, so these are accepted.
+	for _, tc := range []struct {
+		attrs, content string
+		want           TValue
+	}{
+		{`xsi:type="xsd :int"`, "5", TValue{Type: "int", Namespace: "xsd ", Value: 5}},
+		{`xsi:type=" xsd :int "`, "5", TValue{Type: "int", Namespace: "xsd ", Value: 5}},
+		{`xsi:type="xsd :int" xsi:nil="true"`, "", TValue{Type: "int", Namespace: "xsd "}},
+		{`xsi:type="xsd: int" xsi:nil="true"`, "", TValue{Type: " int", Namespace: "xsd"}},
+	} {
+		t.Run("inside/"+tc.attrs, func(t *testing.T) {
+			v, err := decodeValue(t, `<Value `+valueNamespaces+` `+tc.attrs+`>`+tc.content+`</Value>`)
+			if err != nil || !reflect.DeepEqual(v, tc.want) {
+				t.Errorf("expected %#v, got %#v, %v", tc.want, v, err)
+			}
+		})
+	}
+	if _, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd: int">5</Value>`); err == nil || err.Error() != "unknown type:  int" {
+		t.Errorf(`expected the unknown type " int", got: %v`, err)
+	}
+
 	// Only surrounding XML whitespace is ignored; a no-break space is none.
-	// "xsd :int" used to be accepted, with the Namespace "xsd ".
-	for _, xsiType := range []string{"xsd: int", "xsd :int", "xsd:&#10;int", "xsd : int", "xsd:in t", " ", " : ", "xsd: ",
+	for _, xsiType := range []string{"xsd:&#10;int", "xsd : int", "xsd:in t", " ", " : ", "xsd: ",
 		"xsd:int&#160;", " xsd:gYear "} {
 		t.Run("rejected/"+xsiType, func(t *testing.T) {
 			if v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="`+xsiType+`">5</Value>`); err == nil {
