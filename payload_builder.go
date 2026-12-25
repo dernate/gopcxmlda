@@ -339,7 +339,7 @@ var integerTypes = map[string]bool{
 // missing.
 var decimalLiteral = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$`)
 
-// xmlWhitespace are the characters XML Schema collapses around a decimal.
+// xmlWhitespace are the characters XML Schema collapses around a decimal or a QName.
 const xmlWhitespace = " \t\r\n"
 
 // formatXsdScalar renders a single value in the lexical form of the XML Schema type typ.

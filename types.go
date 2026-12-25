@@ -153,7 +153,7 @@ type TItem struct {
 // TValue represents the structure for the value of an item.
 //
 // On responses, Type and Namespace hold the local name and prefix of the value's
-// xsi:type, and Value holds the decoded value:
+// xsi:type, without surrounding whitespace, and Value holds the decoded value:
 //
 //	string, QName, duration                    string (duration in its lexical form, "P1DT2H")
 //	boolean                                    bool
