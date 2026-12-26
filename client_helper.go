@@ -142,6 +142,12 @@ func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]
 		return nil, err
 	}
 
+	// The body of a 101 is the bare connection. Neither the client's timeout nor ctx ends
+	// a read on it, so it must not be read at all: the server could block the call forever.
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return nil, fmt.Errorf("unexpected response status: %s: the server answered with a switch to another protocol, which was not requested", shorten(resp.Status))
+	}
+
 	var errReturn error
 	if resp.StatusCode != http.StatusOK {
 		errReturn = errors.Join(errReturn, fmt.Errorf("unexpected response status: %s", resp.Status))
