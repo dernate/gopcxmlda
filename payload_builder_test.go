@@ -725,17 +725,47 @@ func TestSubscriptionRequestsSendTheServerLocaleID(t *testing.T) {
 	}
 }
 
-// TestSubscriptionRequestsRejectANilServer pins down that merging the Server's LocaleID
-// doesn't turn the error for a nil *Server into a panic.
-func TestSubscriptionRequestsRejectANilServer(t *testing.T) {
+// TestEveryMethodRejectsANilServer pins down that a nil *Server is an error, not a panic, for
+// every method, although most of them read its LocaleID to build the request.
+func TestEveryMethodRejectsANilServer(t *testing.T) {
 	var s *Server
-	crh, cih := "", []string(nil)
-	if _, err := s.Subscribe(context.Background(), nil, &crh, &cih, "", false, 0, nil); err == nil {
-		t.Error("Subscribe: expected an error")
-	}
-	if _, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", 0, "", &crh, nil,
-		TServerTime{UseClientTime: true}); err == nil {
-		t.Error("SubscriptionPolledRefresh: expected an error")
+	ctx, items := context.Background(), []TItem{{ItemName: "Plant/A", Value: TValue{Value: 1}}}
+	for name, call := range map[string]func(crh *string, cih *[]string) error{
+		"GetStatus": func(crh *string, _ *[]string) error { _, err := s.GetStatus(ctx, crh, ""); return err },
+		"Read":      func(crh *string, cih *[]string) error { _, err := s.Read(ctx, items, crh, cih, "", nil); return err },
+		"Browse": func(crh *string, _ *[]string) error {
+			_, err := s.Browse(ctx, "", crh, "", TBrowseOptions{})
+			return err
+		},
+		"Write": func(crh *string, cih *[]string) error { _, err := s.Write(ctx, items, crh, cih, "", nil); return err },
+		"Subscribe": func(crh *string, cih *[]string) error {
+			_, err := s.Subscribe(ctx, items, crh, cih, "", false, 0, nil)
+			return err
+		},
+		"SubscriptionPolledRefresh": func(crh *string, _ *[]string) error {
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", crh, nil, TServerTime{UseClientTime: true})
+			return err
+		},
+		"SubscriptionCancel": func(crh *string, _ *[]string) error {
+			_, err := s.SubscriptionCancel(ctx, "sub1", "", crh)
+			return err
+		},
+		"GetProperties": func(crh *string, _ *[]string) error {
+			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, crh, "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("panic: %v", r)
+				}
+			}()
+			err := call(new(string), new([]string))
+			if err == nil || err.Error() != "gopcxmlda: Server must not be nil" {
+				t.Errorf("expected the error for a nil Server, got %v", err)
+			}
+		})
 	}
 }
 

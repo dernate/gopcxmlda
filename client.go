@@ -64,18 +64,26 @@ func resolveRequestAndItemHandles(namespace string, ClientRequestHandle *string,
 	return namespace, nil
 }
 
+// localeID returns the Server's LocaleID. A nil Server has none; it is left for send to
+// reject.
+func (s *Server) localeID() string {
+	if s == nil {
+		return ""
+	}
+	return s.LocaleID
+}
+
 // withLocaleID returns options with the Server's LocaleID added, unless it is empty or
 // options already has a "LocaleID" of its own. The caller's map is not modified. The
 // server keeps no locale between calls, so each request has to ask for it.
 func (s *Server) withLocaleID(options map[string]interface{}) map[string]interface{} {
-	// A nil Server is left for send to reject.
-	if s == nil || s.LocaleID == "" {
+	if s.localeID() == "" {
 		return options
 	}
 	if _, ok := options["LocaleID"]; ok {
 		return options
 	}
-	return mergeOptions(options, map[string]interface{}{"LocaleID": s.LocaleID})
+	return mergeOptions(options, map[string]interface{}{"LocaleID": s.localeID()})
 }
 
 // GenerateClientHandles generates a random ClientRequestHandle and a specified number of ClientItemHandles.
