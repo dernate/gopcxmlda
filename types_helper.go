@@ -722,8 +722,8 @@ func valueIsArrayOrSlice(value interface{}) bool {
 // The inferred types of Go integers are: int8 byte, uint8 unsignedByte, int16 short,
 // uint16 unsignedShort, int and int32 int, uint and uint32 unsignedInt, int64 long, uint64
 // unsignedLong; a slice gets the matching ArrayOf* type, except []uint8 and named
-// types of it, which are base64Binary. int and unsignedInt are 32-bit, so an int or uint that needs more is an
-// error: pass it as int64 or uint64.
+// types of it, which are base64Binary. int and unsignedInt are 32-bit, so an int or uint that
+// needs more is an error: pass it as int64 or uint64.
 func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 	items = append([]TItem(nil), items...)
 	for i := range items {
