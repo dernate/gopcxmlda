@@ -617,6 +617,26 @@ func writeTypeQualifier(qualifier string) string {
 	return ""
 }
 
+// qualifiedDuration returns the text of an xsd:duration for a time.Duration, or a pointer to
+// one, that is sent as a string under the qualifier duration, the form in which the
+// specification transmits a duration (section 2.7.1). The qualifier calls the text a duration,
+// which Go's form of it, e.g. "1h30m0s", is not. Any other value is returned as it is;
+// qualifier is one that writeTypeQualifier returned.
+func qualifiedDuration(typ, qualifier string, value interface{}) interface{} {
+	if typ != "string" || qualifier != "xsd:duration" {
+		return value
+	}
+	switch d := value.(type) {
+	case time.Duration:
+		return formatXsdDuration(d)
+	case *time.Duration:
+		if d != nil {
+			return formatXsdDuration(*d)
+		}
+	}
+	return value
+}
+
 type xmlWriteItemList struct {
 	XMLName xml.Name
 	Items   []xmlWriteItem
@@ -680,17 +700,18 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 
 	writeItems := make([]xmlWriteItem, len(items))
 	for i, item := range items {
+		qualifier := writeTypeQualifier(item.ValueTypeQualifier)
 		writeItems[i] = xmlWriteItem{
 			XMLName:            xml.Name{Local: namespace + ":Items"},
 			ItemName:           item.ItemName,
 			ItemPath:           item.ItemPath,
 			ClientItemHandle:   (*ClientItemHandles)[i],
-			ValueTypeQualifier: writeTypeQualifier(item.ValueTypeQualifier),
+			ValueTypeQualifier: qualifier,
 			Value: xmlWriteValue{
 				XMLName:   xml.Name{Local: namespace + ":Value"},
 				Namespace: namespace,
 				Type:      item.Value.Type,
-				Value:     item.Value.Value,
+				Value:     qualifiedDuration(item.Value.Type, qualifier, item.Value.Value),
 				at:        fmt.Sprintf("value of item %d (%q)", i, item.ItemName),
 			},
 		}

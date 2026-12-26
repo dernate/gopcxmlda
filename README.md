@@ -335,7 +335,9 @@ with the prefix `xsd`. The specification uses it for a `date` or `time` transmit
 can be written back with `Value.Type` and `ValueTypeQualifier` kept. Any other qualifier is left
 out without an error: a server may set one on a value of another type, where it is to be ignored
 (section 3.1.5). The qualifier doesn't change the type the value is sent as and isn't checked
-against it.
+against it. It changes the text of one kind of value only: a `time.Duration` or
+`*time.Duration` sent as a `string` with the qualifier `duration` is written as an
+`xsd:duration`, e.g. `PT1H30M`, not in Go's form.
 
 By default the server is asked to read the items after the write and to return their values
 (`ReturnValuesOnReply` is sent as true). Set the option `"ReturnValuesOnReply": false` to
@@ -378,7 +380,8 @@ in UTC. A `date` is no instant: it keeps its day, with the offset cut to minutes
 returns an error without contacting the server for a zone offset beyond 14 hours in either
 direction and, except for a `time`, which has no year, for a year outside 0 to 9999.
 A `time.Duration` or `*time.Duration` with `Type: "duration"` is sent as an `xsd:duration`, e.g.
-`PT1H30M`.
+`PT1H30M`. So is one with `Type: "string"` in an item whose `ValueTypeQualifier` is `duration`;
+with any other `Type`, or as a `string` without that qualifier, it is sent in Go's form.
 
 A string value, like every other text, has to be one XML can carry, see
 [Text in requests](#text-in-requests).
@@ -655,8 +658,8 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`. An empty
 ### What requests can't express
 - `Write` sends a `time.Time` with `Type: "date"` or `"time"`, and a `duration`, with that
   `xsi:type`, not as the `dateTime` or `string` with a `ValueTypeQualifier` that the
-  specification describes (section 2.7.1). Nothing is converted and no qualifier is added: for
-  that form, set `Type` to `"dateTime"` or `"string"` and `TItem.ValueTypeQualifier` to the
+  specification describes (section 2.7.1). The type is not changed and no qualifier is added:
+  for that form, set `Type` to `"dateTime"` or `"string"` and `TItem.ValueTypeQualifier` to the
   intended type yourself, see [Write](#write).
 - `Read` can set `MaxAge` for the list and per item, but no `ReqType` and no list-level
   `ItemPath`. `Subscribe` sets `DeadBand`, `RequestedSamplingRate` and `EnableBuffering`

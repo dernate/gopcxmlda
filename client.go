@@ -348,7 +348,9 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // minutes; a date then keeps its day, and its offset is cut to minutes. A zone offset beyond 14
 // hours is an error, as is a year outside 0 to 9999 unless it is sent as a time.
 // A time.Duration or *time.Duration with the Value.Type "duration" is sent as an xsd:duration,
-// e.g. "PT1H30M".
+// e.g. "PT1H30M". So is one with the Value.Type "string" in an item whose ValueTypeQualifier
+// is "duration"; with any other Value.Type, or as a string without that qualifier, it is sent
+// in Go's form.
 //
 // A ValueTypeQualifier other than "date", "time" and "duration", with any prefix or none, is
 // left out. The library sets none by itself, also not for a Value.Type of "date", "time" or

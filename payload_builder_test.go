@@ -1925,6 +1925,44 @@ func TestWriteSendsTheValueTypeQualifier(t *testing.T) {
 	}
 }
 
+// TestWriteSendsAQualifiedGoDurationAsXsdDuration pins down that a time.Duration written the
+// way the specification transmits a duration, as a string with the ValueTypeQualifier duration
+// (p. 24, section 2.7.1), is sent in the lexical form of XML Schema: the qualifier calls the
+// text a duration, which Go's form, e.g. "1h30m0s", is not. The xsi:type stays string, and the
+// caller's item is not modified.
+func TestWriteSendsAQualifiedGoDurationAsXsdDuration(t *testing.T) {
+	s, request := requestServer(t)
+	pointed := -1500 * time.Millisecond
+	for _, tc := range []struct {
+		qualifier string
+		value     interface{}
+		want      string
+	}{
+		{"duration", 90 * time.Minute, "PT1H30M"},
+		{"ns5:duration", time.Duration(0), "PT0S"},
+		{" xsd:duration\n", &pointed, "-PT1.5S"},
+		{"duration", "P1DT2H", "P1DT2H"},
+		// Only the qualifier duration makes the text one: a plain string, or one under a
+		// qualifier that is left out, stays the text form of the value, as before.
+		{"", 90 * time.Minute, "1h30m0s"},
+		{"xsd:int", 90 * time.Minute, "1h30m0s"},
+	} {
+		crh, cih := "crh1", []string{"h0"}
+		items := []TItem{{ItemName: "Runtime", Value: TValue{Type: "string", Value: tc.value}, ValueTypeQualifier: tc.qualifier}}
+		if _, err := s.Write(context.Background(), items, &crh, &cih, "ns1", nil); err != nil {
+			t.Errorf("%q, %T(%v): %v", tc.qualifier, tc.value, tc.value, err)
+			continue
+		}
+		value := request(t).Children[1].Children[0].Children[0]
+		if want := (xml.Name{Space: "http://www.w3.org/2001/XMLSchema", Local: "string"}); value.Type != want || value.Text != tc.want {
+			t.Errorf("%q, %T(%v): expected %v %q, got %v %q", tc.qualifier, tc.value, tc.value, want, tc.want, value.Type, value.Text)
+		}
+		if got := items[0].Value; got.Type != "string" || !reflect.DeepEqual(got.Value, tc.value) {
+			t.Errorf("%q, %T(%v): the caller's item was changed to %+v", tc.qualifier, tc.value, tc.value, got)
+		}
+	}
+}
+
 // TestWriteLeavesOutAnUnknownValueTypeQualifier pins down that a qualifier other than the three
 // types the specification names is not sent and is no error: on values of all other types it is
 // to be ignored (p. 31, section 3.1.5), so an item read with one can be written back.
