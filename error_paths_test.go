@@ -124,6 +124,48 @@ func TestSlowServerHitsTimeout(t *testing.T) {
 	}
 }
 
+// TestRequestsWithoutRequiredContentAreAnError pins down that a request without the item or
+// handle that the specification requires is an error and isn't sent: "at least one Item is
+// required" (sections 3.3.1, 3.4.1 and 3.5.1), "at least one handle is required" (section
+// 3.6.1). A handle too many for no items stays the more specific error.
+func TestRequestsWithoutRequiredContentAreAnError(t *testing.T) {
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("server contacted for %s without the required content", r.Header.Get("SOAPAction"))
+	})
+	defer ts.Close()
+	ctx := context.Background()
+
+	for operation, call := range map[string]func(items []TItem, cih *[]string) error{
+		"Read": func(items []TItem, cih *[]string) error {
+			_, err := s.Read(ctx, items, new(string), cih, "", nil)
+			return err
+		},
+		"Write": func(items []TItem, cih *[]string) error {
+			_, err := s.Write(ctx, items, new(string), cih, "", nil)
+			return err
+		},
+		"Subscribe": func(items []TItem, cih *[]string) error {
+			_, err := s.Subscribe(ctx, items, new(string), cih, "", true, 0, nil)
+			return err
+		},
+	} {
+		want := "gopcxmlda: " + operation + " needs at least one item"
+		for _, items := range [][]TItem{nil, {}} {
+			if err := call(items, new([]string)); err == nil || err.Error() != want {
+				t.Errorf("%s of %#v: expected %q, got %v", operation, items, want, err)
+			}
+		}
+		if err := call(nil, &[]string{"h0"}); err == nil || !strings.Contains(err.Error(), "got 1 ClientItemHandles for 0 items") {
+			t.Errorf("%s: expected the error for the number of handles, got %v", operation, err)
+		}
+	}
+
+	_, err := s.SubscriptionPolledRefresh(ctx, "", 0, "", new(string), nil, TServerTime{})
+	if want := "gopcxmlda: SubscriptionPolledRefresh needs a serverSubHandle"; err == nil || err.Error() != want {
+		t.Errorf("expected %q, got %v", want, err)
+	}
+}
+
 // TestInvalidArgumentsNeverReachTheServer checks the argument validation of every
 // public method: each case must fail with an error before any request is sent.
 func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
@@ -161,6 +203,10 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 		"Browse nil request handle": func() error { _, err := s.Browse(ctx, "", nil, "", TBrowseOptions{}); return err },
 		"Browse unknown filter": func() error {
 			_, err := s.Browse(ctx, "", crh(), "", TBrowseOptions{BrowseFilter: "Branch"})
+			return err
+		},
+		"Browse negative MaxElementsReturned": func() error {
+			_, err := s.Browse(ctx, "", crh(), "", TBrowseOptions{MaxElementsReturned: -1})
 			return err
 		},
 		"Write nil request handle":      func() error { _, err := s.Write(ctx, items, nil, noHandles(), "", nil); return err },

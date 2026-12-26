@@ -574,12 +574,23 @@ func TestBrowseRejectsAnUnknownBrowseFilter(t *testing.T) {
 }
 
 // TestBrowseChecksTheRangeOfMaxElementsReturned pins down that MaxElementsReturned, an
-// xs:int (p. 92, WSDL), is limited to math.MaxInt32.
+// xs:int (p. 92, WSDL), is limited to 0, which means no limit (p. 70, section 3.8.1), to
+// math.MaxInt32.
 func TestBrowseChecksTheRangeOfMaxElementsReturned(t *testing.T) {
 	crh := "crh1"
 	payload, err := buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: math.MaxInt32})
 	if err != nil || !strings.Contains(payload, `MaxElementsReturned="2147483647"`) {
 		t.Errorf("expected math.MaxInt32 to be sent, got %v, %s", err, payload)
+	}
+	payload, err = buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: 0})
+	if err != nil || !strings.Contains(payload, `MaxElementsReturned="0"`) {
+		t.Errorf("expected 0 to be sent, got %v, %s", err, payload)
+	}
+	for _, negative := range []int{-1, math.MinInt32} {
+		_, err = buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: negative})
+		if err == nil || !strings.Contains(err.Error(), "MaxElementsReturned "+strconv.Itoa(negative)) {
+			t.Errorf("%d: expected an error naming MaxElementsReturned, got %v", negative, err)
+		}
 	}
 	if strconv.IntSize == 32 {
 		t.Skip("an int can't exceed math.MaxInt32")
@@ -1790,5 +1801,189 @@ func TestRequestsWithEmptyNames(t *testing.T) {
 				t.Errorf("expected the attributes %v, got %v", tc.want, got)
 			}
 		})
+	}
+}
+
+// TestWriteReturnValuesOnReplyOption pins down that the "ReturnValuesOnReply" key of Write's
+// options sets the required attribute of <Write> (p. 51, section 3.4.1), true without the key,
+// and never an attribute of <Options>, which has none of that name.
+func TestWriteReturnValuesOnReplyOption(t *testing.T) {
+	s, request := requestServer(t)
+	write := func(options map[string]interface{}) error {
+		crh, cih := "crh1", []string{"h0"}
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}}}, &crh, &cih, "", options)
+		return err
+	}
+	const key = "ReturnValuesOnReply"
+	for _, tc := range []struct {
+		options map[string]interface{}
+		want    string
+	}{
+		{nil, "true"},
+		{map[string]interface{}{"ReturnItemName": true}, "true"},
+		{map[string]interface{}{key: true}, "true"},
+		{map[string]interface{}{key: false}, "false"},
+		{map[string]interface{}{key: "true"}, "true"},
+		{map[string]interface{}{key: "false"}, "false"},
+		{map[string]interface{}{key: "1"}, "true"},
+		{map[string]interface{}{key: "0"}, "false"},
+		{map[string]interface{}{key: "\t false\r\n"}, "false"},
+		{map[string]interface{}{" " + key: false, "ReturnItemName": true}, "false"},
+	} {
+		before := mergeOptions(tc.options, nil)
+		if err := write(tc.options); err != nil {
+			t.Errorf("%#v: %v", tc.options, err)
+			continue
+		}
+		got := request(t)
+		if want := map[string]string{key: tc.want}; !reflect.DeepEqual(got.Attrs, want) {
+			t.Errorf("%#v: expected the attributes %v of <Write>, got %v", tc.options, want, got.Attrs)
+		}
+		wantOptions := map[string]string{"ClientRequestHandle": "crh1"}
+		if tc.options["ReturnItemName"] != nil {
+			wantOptions["ReturnItemName"] = "true"
+		}
+		if options := got.Children[0]; options.Name.Local != "Options" || !reflect.DeepEqual(options.Attrs, wantOptions) {
+			t.Errorf("%#v: expected the attributes %v of <Options>, got %v", tc.options, wantOptions, options)
+		}
+		if len(tc.options) != len(before) || len(before) > 0 && !reflect.DeepEqual(tc.options, before) {
+			t.Errorf("the caller's map was changed from %#v to %#v", before, tc.options)
+		}
+	}
+
+	// Read has no such attribute, there the key stays an option like any other.
+	crh, cih := "crh1", []string{"h0"}
+	if _, err := s.Read(context.Background(), []TItem{{ItemName: "Setpoint"}}, &crh, &cih, "", map[string]interface{}{key: false}); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(t).Children[0].Attrs[key]; got != "false" {
+		t.Errorf("Read: expected the option to be sent on <Options>, got %q", got)
+	}
+}
+
+// TestWriteRejectsAnInvalidReturnValuesOnReply pins down that a value that is neither a bool
+// nor the text of an xsd:boolean is an error naming the option, and nothing is sent.
+func TestWriteRejectsAnInvalidReturnValuesOnReply(t *testing.T) {
+	s, ts := newTestServer(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("server contacted despite an invalid option")
+	})
+	defer ts.Close()
+	yes := true
+	for _, value := range []interface{}{nil, "", " ", "True", "FALSE", "yes", "2", "\u00a0true", 1, 0, 1.0, &yes, (*bool)(nil), []bool{true}} {
+		crh, cih := "", []string(nil)
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}}}, &crh, &cih, "",
+			map[string]interface{}{"ReturnValuesOnReply": value})
+		if err == nil || !strings.Contains(err.Error(), `option "ReturnValuesOnReply"`) {
+			t.Errorf("%T %q: expected an error naming the option, got %v", value, fmt.Sprint(value), err)
+		}
+	}
+}
+
+// TestWriteSendsTheValueTypeQualifier pins down that a qualifier set in a written item is sent
+// (p. 24, section 2.7.1, and p. 86, WSDL: an attribute of ItemValue), in the prefix that the
+// request declares instead of the one a server chose, and that it doesn't change the xsi:type.
+func TestWriteSendsTheValueTypeQualifier(t *testing.T) {
+	s, request := requestServer(t)
+	day := time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		qualifier string
+		value     TValue
+		want      string // empty for no attribute
+		wantType  string
+		wantText  string
+	}{
+		{"xsd:date", TValue{Type: "dateTime", Value: day}, "xsd:date", "dateTime", "2026-09-25T00:00:00Z"},
+		{"ns5:time", TValue{Type: "dateTime", Value: day}, "xsd:time", "dateTime", "2026-09-25T00:00:00Z"},
+		{"duration", TValue{Type: "string", Value: "P1DT2H"}, "xsd:duration", "string", "P1DT2H"},
+		{"\r\n\t s:duration ", TValue{Value: "P1D"}, "xsd:duration", "string", "P1D"},
+		{"xsd:date", TValue{Type: "date", Value: day}, "xsd:date", "date", "2026-09-25Z"},
+		{"", TValue{Type: "dateTime", Value: day}, "", "dateTime", "2026-09-25T00:00:00Z"},
+		// None is invented for the types it is meant for.
+		{"", TValue{Type: "date", Value: day}, "", "date", "2026-09-25Z"},
+	} {
+		crh, cih := "crh1", []string{"h0", "h1"}
+		items := []TItem{{ItemName: "Commissioned", Value: tc.value, ValueTypeQualifier: tc.qualifier}, {ItemName: "Setpoint", Value: TValue{Value: 1}}}
+		if _, err := s.Write(context.Background(), items, &crh, &cih, "ns1", nil); err != nil {
+			t.Errorf("%q: %v", tc.qualifier, err)
+			continue
+		}
+		sent := request(t).Children[1].Children
+		want := map[string]string{"ItemName": "Commissioned", "ClientItemHandle": "h0"}
+		if tc.want != "" {
+			want["ValueTypeQualifier"] = tc.want
+		}
+		if !reflect.DeepEqual(sent[0].Attrs, want) {
+			t.Errorf("%q: expected the attributes %v, got %v", tc.qualifier, want, sent[0].Attrs)
+		}
+		wantType := xml.Name{Space: "http://www.w3.org/2001/XMLSchema", Local: tc.wantType}
+		if value := sent[0].Children[0]; value.Type != wantType || value.Text != tc.wantText {
+			t.Errorf("%q: expected %v %q, got %v %q", tc.qualifier, wantType, tc.wantText, value.Type, value.Text)
+		}
+		if _, ok := sent[1].Attrs["ValueTypeQualifier"]; ok {
+			t.Errorf("%q: sent for the other item, too: %v", tc.qualifier, sent[1].Attrs)
+		}
+	}
+}
+
+// TestWriteSendsAQualifiedGoDurationAsXsdDuration pins down that a time.Duration written the
+// way the specification transmits a duration, as a string with the ValueTypeQualifier duration
+// (p. 24, section 2.7.1), is sent in the lexical form of XML Schema: the qualifier calls the
+// text a duration, which Go's form, e.g. "1h30m0s", is not. The xsi:type stays string, and the
+// caller's item is not modified.
+func TestWriteSendsAQualifiedGoDurationAsXsdDuration(t *testing.T) {
+	s, request := requestServer(t)
+	pointed := -1500 * time.Millisecond
+	for _, tc := range []struct {
+		qualifier string
+		value     interface{}
+		want      string
+	}{
+		{"duration", 90 * time.Minute, "PT1H30M"},
+		{"ns5:duration", time.Duration(0), "PT0S"},
+		{" xsd:duration\n", &pointed, "-PT1.5S"},
+		{"duration", "P1DT2H", "P1DT2H"},
+		// Only the qualifier duration makes the text one: a plain string, or one under a
+		// qualifier that is left out, stays the text form of the value, as before.
+		{"", 90 * time.Minute, "1h30m0s"},
+		{"xsd:int", 90 * time.Minute, "1h30m0s"},
+	} {
+		crh, cih := "crh1", []string{"h0"}
+		items := []TItem{{ItemName: "Runtime", Value: TValue{Type: "string", Value: tc.value}, ValueTypeQualifier: tc.qualifier}}
+		if _, err := s.Write(context.Background(), items, &crh, &cih, "ns1", nil); err != nil {
+			t.Errorf("%q, %T(%v): %v", tc.qualifier, tc.value, tc.value, err)
+			continue
+		}
+		value := request(t).Children[1].Children[0].Children[0]
+		if want := (xml.Name{Space: "http://www.w3.org/2001/XMLSchema", Local: "string"}); value.Type != want || value.Text != tc.want {
+			t.Errorf("%q, %T(%v): expected %v %q, got %v %q", tc.qualifier, tc.value, tc.value, want, tc.want, value.Type, value.Text)
+		}
+		if got := items[0].Value; got.Type != "string" || !reflect.DeepEqual(got.Value, tc.value) {
+			t.Errorf("%q, %T(%v): the caller's item was changed to %+v", tc.qualifier, tc.value, tc.value, got)
+		}
+	}
+}
+
+// TestWriteLeavesOutAnUnknownValueTypeQualifier pins down that a qualifier other than the three
+// types the specification names is not sent and is no error: on values of all other types it is
+// to be ignored (p. 31, section 3.1.5), so an item read with one can be written back.
+func TestWriteLeavesOutAnUnknownValueTypeQualifier(t *testing.T) {
+	s, request := requestServer(t)
+	for _, qualifier := range []string{"xsd:dateTime", "xsd:int", "Date", "xsd:", "xsd: date", "a:b:date", " ", "\u00a0date", "a\x00b"} {
+		crh, cih := "crh1", []string{"h0", "h1"}
+		if _, err := s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}, ValueTypeQualifier: qualifier},
+			{ItemName: "Commissioned", Value: TValue{Value: "P1D"}, ValueTypeQualifier: "s:duration"}}, &crh, &cih, "", nil); err != nil {
+			t.Errorf("%q: %v", qualifier, err)
+			continue
+		}
+		sent := request(t).Children[1].Children
+		if want := map[string]string{"ItemName": "Setpoint", "ClientItemHandle": "h0"}; !reflect.DeepEqual(sent[0].Attrs, want) {
+			t.Errorf("%q: expected the attributes %v, got %v", qualifier, want, sent[0].Attrs)
+		}
+		if value := sent[0].Children[0]; value.Type.Local != "int" || value.Text != "1" {
+			t.Errorf("%q: expected the int 1, got %v %q", qualifier, value.Type, value.Text)
+		}
+		if got := sent[1].Attrs["ValueTypeQualifier"]; got != "xsd:duration" {
+			t.Errorf("%q: expected the qualifier of the other item to be sent, got %q", qualifier, got)
+		}
 	}
 }

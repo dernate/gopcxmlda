@@ -167,7 +167,7 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items ([]TItem): The items to read from the server.
+// - items ([]TItem): The items to read from the server. Without any, an error is returned and nothing is sent.
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
@@ -176,19 +176,20 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // Request options:
 //
 // The keys of the options map are sent verbatim as attributes of the request's <Options>
-// element (the exception is "MaxAge", see below), apart from XML whitespace around a key,
-// which is trimmed; a key that is empty then is left out, and two keys that are equal then
-// are an error. So is a value that is nil or a nil pointer, slice, map, channel or function,
-// even with a String method, and a slice, map, struct, pointer, channel or function without a
-// text form of its own, such as a String method. The exception is the "MaxAge" of Read, for
-// which only nil and a nil *int mean "not set". Otherwise only the form of keys and values is
-// checked, see Server. The attributes
-// of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
+// element (the exceptions are "MaxAge" of Read, see below, and "ReturnValuesOnReply" of
+// Write, see there), apart from XML whitespace around a key, which is trimmed; a key that is
+// empty then is left out, and two keys that are equal then are an error. So is a value that
+// is nil or a nil pointer, slice, map, channel or function, even with a String method, and a
+// slice, map, struct, pointer, channel or function without a text form of its own, such as a
+// String method. The exception is the "MaxAge" of Read, for which only nil and a nil *int
+// mean "not set". Otherwise only the form of keys and values is checked, see Server. The
+// attributes of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
-// "ReturnAllItems", "ReturnValuesOnReply", "ItemPath" or "ReqType", does not set the
-// request attribute of that name. A RequestDeadline may be passed as a time.Time or a
-// *time.Time; it is sent as an xsd:dateTime in UTC. A year outside 0 to 9999 is an error.
+// "ReturnAllItems", "ItemPath" or "ReqType", does not set the request attribute of that name;
+// "ReturnValuesOnReply" does so for Write only. A RequestDeadline may be passed as a
+// time.Time or a *time.Time; it is sent as an xsd:dateTime in UTC. A year outside 0 to 9999
+// is an error.
 //
 // This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
 // The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. A
@@ -273,7 +274,7 @@ func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *s
 // - itemPath (string): The ItemPath of the starting element (not its ItemName).
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - namespace (string): The namespace to use for the request.
-// - options (TBrowseOptions): The options to use for the request. An unknown BrowseFilter or a MaxElementsReturned over math.MaxInt32 is an error, and nothing is sent.
+// - options (TBrowseOptions): The options to use for the request. An unknown BrowseFilter or a MaxElementsReturned that is negative or over math.MaxInt32 is an error, and nothing is sent.
 //
 // Returns:
 // - (TBrowse): The browse response as a TBrowse struct.
@@ -311,16 +312,23 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items ([]TItem): The items to write to the server. Of each item, ItemPath, ItemName and Value are sent; see TItem. Value.Value must not be nil, even if Value.Type is set, and must be a slice if Value.Type is an ArrayOf* type. An empty Value.Type is inferred; the items are not modified.
+// - items ([]TItem): The items to write to the server. Without any, an error is returned and nothing is sent. Of each item, ItemPath, ItemName, Value and a ValueTypeQualifier of "date", "time" or "duration" are sent; see TItem. Value.Value must not be nil, even if Value.Type is set, and must be a slice if Value.Type is an ArrayOf* type. An empty Value.Type is inferred; the items are not modified.
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
-// - options (map[string]interface{}): The options to use for the request, see Read.
+// - options (map[string]interface{}): The options to use for the request, see Read. "ReturnValuesOnReply" is one of Write only, see below.
 //
-// ReturnValuesOnReply is always sent as true. For a write-only item the specification says
-// that the server returns E_WRITEONLY and a null value (section 3.4.1), so Write returns an
-// *OpcResponseError naming that item although its value may have been written. The code is
-// about returning the value: don't repeat the write because of it alone.
+// The server is asked to read the items after the write and to return their values, unless the
+// options map has the key "ReturnValuesOnReply" with false: ReturnValuesOnReply is then sent as
+// false, and the returned items have no values. The key takes a bool or a string that is an
+// xsd:boolean ("true", "false", "1" or "0", with or without XML whitespace around it). Any
+// other value, also nil, is an error, and nothing is sent.
+//
+// With ReturnValuesOnReply true the specification says that the server returns E_WRITEONLY and
+// a null value for a write-only item (section 3.4.1), so Write returns an *OpcResponseError
+// naming that item although its value may have been written. The code is about returning the
+// value: don't repeat the write because of it alone. With false no value is returned, so that
+// this code is not to be expected.
 //
 // A number that doesn't fit its type, inferred or set, single value or array element, is an
 // error, and nothing is sent. What is checked depends on the type:
@@ -340,7 +348,13 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // minutes; a date then keeps its day, and its offset is cut to minutes. A zone offset beyond 14
 // hours is an error, as is a year outside 0 to 9999 unless it is sent as a time.
 // A time.Duration or *time.Duration with the Value.Type "duration" is sent as an xsd:duration,
-// e.g. "PT1H30M".
+// e.g. "PT1H30M". So is one with the Value.Type "string" in an item whose ValueTypeQualifier
+// is "duration"; with any other Value.Type, or as a string without that qualifier, it is sent
+// in Go's form, e.g. "1h30m0s", which is an error for a decimal.
+//
+// A ValueTypeQualifier other than "date", "time" and "duration", with any prefix or none, is
+// left out. The library sets none by itself, also not for a Value.Type of "date", "time" or
+// "duration", which are sent as they are.
 //
 // Returns:
 // - (TWrite): The write result as a TWrite struct.
@@ -396,7 +410,7 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items: A slice of TItem representing the items to be subscribed to.
+// - items: A slice of TItem representing the items to be subscribed to. Without any, an error is returned and nothing is sent.
 // - ClientRequestHandle: A pointer to a string representing the client request handle. If not provided, it will be generated.
 // - ClientItemHandles: A pointer to a slice of strings representing the client item handles. If not provided, they will be generated.
 // - namespace: A string representing the namespace. Defaults to "ns0" if not provided.
@@ -510,7 +524,7 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - serverSubHandle (string): The handle of the server subscription to refresh (given by the server).
+// - serverSubHandle (string): The handle of the server subscription to refresh (given by the server). If it is empty, an error is returned and nothing is sent.
 // - SubscriptionPingRate (uint): The hold offset in milliseconds. It is added to the time given by ServerTime to form the request's absolute HoldTime, before which the server does not return. Despite its name it is not the SubscriptionPingRate of Subscribe.
 // - namespace (string): The namespace to be used for the subscription. If empty, defaults to "ns0".
 // - ClientRequestHandle (*string): A pointer to a string representing the client request handle. If empty, a new handle will be generated.
@@ -567,8 +581,17 @@ func (s *Server) SubscriptionPolledRefresh(ctx context.Context, serverSubHandle 
 	}
 
 	SPR, errReturn := doRequest[TSubscriptionPolledRefresh](ctx, s, payload, "SubscriptionPolledRefresh")
-	if len(SPR.Response.InvalidServerSubHandles) > 0 {
-		errReturn = errors.Join(errReturn, &InvalidServerSubHandlesError{Handles: SPR.Response.InvalidServerSubHandles})
+	// An empty or null <InvalidServerSubHandles> names no handle: the specification has null
+	// parameters ignored (section 3.1.2).
+	var handles []string
+	for _, handle := range SPR.Response.InvalidServerSubHandles {
+		if handle != "" {
+			handles = append(handles, handle)
+		}
+	}
+	SPR.Response.InvalidServerSubHandles = handles
+	if len(handles) > 0 {
+		errReturn = errors.Join(errReturn, &InvalidServerSubHandlesError{Handles: handles})
 		logError(errReturn, "SubscriptionPolledRefresh")
 	}
 	return SPR, errReturn

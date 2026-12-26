@@ -167,7 +167,7 @@ for {
 
 `Browse` returns an error without contacting the server if `BrowseFilter` is not `"all"`,
 `"branch"`, `"item"` (case-sensitive) or empty, which leaves it to the server's default,
-`"all"`, or if `MaxElementsReturned` exceeds `math.MaxInt32`.
+`"all"`, or if `MaxElementsReturned` is negative or exceeds `math.MaxInt32`.
 
 A server need not support continuation points. If `MoreElements` is `"true"` or `"1"` while
 `ContinuationPoint` is empty, the server left elements out and the result can't be continued:
@@ -201,6 +201,9 @@ for _, item := range readResponse.Response.ItemList.Items {
 }
 ```
 
+Without any items `Read` returns an error and sends nothing, as the specification requires at
+least one (section 3.3.1). The same applies to `Write` and `Subscribe`.
+
 An item's `Value.Value` is `nil` if the server returned no value for it or a null value
 (`xsi:nil="true"`), e.g. for a write-only item, and in the case of a failed item described
 below. Check for `nil` before using a type assertion that panics. The same applies to the
@@ -229,19 +232,20 @@ server has already acted by then: the values are written, the subscription is cr
 
 #### Request options
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
-verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`,
-see below). XML whitespace around a key is trimmed; a key that is empty then is left out,
-and two keys that are equal then are an error. A value is sent in its text form. `nil` and a nil pointer,
-slice, map, channel or function are errors, even with a `String` method, and so is a slice, map,
-struct, pointer, channel or function without a `String` method (or one like it). For `Read`'s
-`"MaxAge"`, only `nil` and a nil `*int` mean "not set". A key has to be an XML name without a colon (no space, quote
-or `<` within it, for example), and values follow [Text in requests](#text-in-requests); which attribute a key names is not checked.
-The attributes the specification defines there are
+verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`, see
+below, and `Write`'s `"ReturnValuesOnReply"`, see [Write](#write)). XML whitespace around a
+key is trimmed; a key that is empty then is left out, and two keys that are equal then are an
+error. A value is sent in its text form. `nil` and a nil pointer, slice, map, channel or
+function are errors, even with a `String` method, and so is a slice, map, struct, pointer,
+channel or function without a `String` method (or one like it). For `Read`'s `"MaxAge"`, only
+`nil` and a nil `*int` mean "not set". A key has to be an XML name without a colon (no space,
+quote or `<` within it, for example), and values follow [Text in requests](#text-in-requests);
+which attribute a key names is not checked. The attributes the specification defines there are
 `ReturnErrorText`, `ReturnDiagnosticInfo`, `ReturnItemTime`, `ReturnItemPath`,
 `ReturnItemName`, `RequestDeadline`, `ClientRequestHandle` and `LocaleID`; names are
-case-sensitive. Other keys, e.g. `WaitTime` or `ReturnValuesOnReply`, do not set the
-request attribute of that name. The `ClientRequestHandle` argument replaces a key of that
-name.
+case-sensitive. Other keys, e.g. `WaitTime`, do not set the request attribute of that name;
+`ReturnValuesOnReply` does so for `Write` only. The `ClientRequestHandle` argument replaces a
+key of that name.
 
 `Server.LocaleID` is sent with every request that can carry a locale (all but
 `SubscriptionCancel`), so that texts come in that language. If it is empty, no `LocaleID`
@@ -323,11 +327,29 @@ fmt.Println(writeResponse.ItemResults())
 
 Of each item, `Write` sends `ItemPath`, `ItemName` and `Value`, together with its client
 item handle; set `ItemPath` as well if the server addresses items by path and name.
-`Quality`, `Timestamp` and `ValueTypeQualifier` set in a `TItem` are not sent.
-`ReturnValuesOnReply` is always sent as true. For a write-only item the specification says
-that the server returns `E_WRITEONLY` and a null value (section 3.4.1), so `Write` returns an
+`Quality` and `Timestamp` set in a `TItem` are not sent.
+
+A `ValueTypeQualifier` of `date`, `time` or `duration`, with any prefix or none, is sent too,
+with the prefix `xsd`. The specification uses it for a `date` or `time` transmitted as
+`dateTime` and a `duration` transmitted as `string` (section 2.7.1), so an item read that way
+can be written back with `Value.Type` and `ValueTypeQualifier` kept. Any other qualifier is left
+out without an error: a server may set one on a value of another type, where it is to be ignored
+(section 3.1.5). The qualifier doesn't change the type the value is sent as and isn't checked
+against it. It changes the text of one kind of value only: a `time.Duration` or
+`*time.Duration` sent as a `string` with the qualifier `duration` is written as an
+`xsd:duration`, e.g. `PT1H30M`, not in Go's form.
+
+By default the server is asked to read the items after the write and to return their values
+(`ReturnValuesOnReply` is sent as true). Set the option `"ReturnValuesOnReply": false` to
+switch that off; the returned items then have no values. The option takes a `bool` or one of
+the strings `"true"`, `"false"`, `"1"` and `"0"`, around which XML whitespace is ignored;
+anything else, also `nil`, is an error, and nothing is sent.
+
+With `ReturnValuesOnReply` true the specification says that the server returns `E_WRITEONLY`
+and a null value for a write-only item (section 3.4.1), so `Write` returns an
 `*OpcResponseError` naming that item although its value may have been written. The code is
-about returning the value: don't repeat the write because of it alone.
+about returning the value: don't repeat the write because of it alone. With false no value is
+returned, so that this code is not to be expected.
 
 `Value.Value` must not be `nil`, even if `Value.Type` is set: `Write` then returns an
 error without contacting the server. Keep this in mind when writing back values from a
@@ -358,7 +380,9 @@ in UTC. A `date` is no instant: it keeps its day, with the offset cut to minutes
 returns an error without contacting the server for a zone offset beyond 14 hours in either
 direction and, except for a `time`, which has no year, for a year outside 0 to 9999.
 A `time.Duration` or `*time.Duration` with `Type: "duration"` is sent as an `xsd:duration`, e.g.
-`PT1H30M`.
+`PT1H30M`. So is one with `Type: "string"` in an item whose `ValueTypeQualifier` is `duration`;
+with any other `Type`, or as a `string` without that qualifier, it is sent in Go's form, e.g.
+`1h30m0s`, which is an error for a `decimal`.
 
 A string value, like every other text, has to be one XML can carry, see
 [Text in requests](#text-in-requests).
@@ -429,9 +453,9 @@ default. If the server rejects an item, `err` is an `*OpcResponseError` (see
 [Errors](#errors)). `ServerSubHandle` is empty if it rejected all items; otherwise the
 subscription exists despite the error and has to be canceled when it isn't used.
 
-`Subscribe` returns an error without contacting the server if the subscription ping rate
-or an item's `RequestedSamplingRate` exceeds `math.MaxInt32`, or if an item's `DeadBand`
-is not between 0 and 100 (percent).
+`Subscribe` returns an error without contacting the server if there are no items, if the
+subscription ping rate or an item's `RequestedSamplingRate` exceeds `math.MaxInt32`, or if
+an item's `DeadBand` is not between 0 and 100 (percent).
 
 ### SubscriptionPolledRefresh and SubscriptionCancel
 ```go
@@ -467,6 +491,9 @@ if _, err := s.SubscriptionCancel(context.Background(), serverSubHandle, "ns1", 
     log.Print(err)
 }
 ```
+
+`SubscriptionPolledRefresh` returns an error without contacting the server if the handle is
+empty, e.g. because `Subscribe` created no subscription.
 
 The third argument of `SubscriptionPolledRefresh` is a hold offset in milliseconds, not the
 ping rate of `Subscribe`: it is added to `TServerTime.ServerTime` (or, with
@@ -544,7 +571,14 @@ true in `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh`.
 `Browse`, `GetProperties`, `Read` and `SubscriptionPolledRefresh` routinely return this
 error next to a usable response, e.g. for an item that lacks an optional property
 (`E_INVALIDPID`) or for a write-only item (`E_WRITEONLY`). `Write` does so for a write-only
-item too, see [Write](#write). Use `errors.As` to tell it from a failed call.
+item too, unless `ReturnValuesOnReply` is false, see [Write](#write). Use `errors.As` to tell
+it from a failed call.
+
+An item gets the text of the first `<Errors>` element whose `ID` is the same as its `ResultID`,
+prefix included and surrounding whitespace ignored. Only if there is none, it gets that of the
+first one with the same local name, because some servers use another prefix on every element.
+`OpcErrors.TextFor` follows the same rule. So a vendor's `v:E_RANGE` is not given the text of a
+`da:E_RANGE` as long as the server sent one for it.
 
 Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or `S_DATAQUEUEOVERFLOW`, with which
 the response is usable, produce no error: look for them in `ItemResults()`. If the response
@@ -553,7 +587,8 @@ has both, the error lists both, and `ItemResult.Failed()` tells them apart.
 A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fault with
 `E_NOSUBSCRIPTION`, depending on the server. To detect both, check for the first with
 `errors.As`, and for the second with `errors.As` for a `*SoapFaultError` whose `FaultCode`
-matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
+matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`. An empty
+`<InvalidServerSubHandles/>` in a response names no handle and is ignored.
 
 ## Limits and deliberate choices
 
@@ -594,7 +629,10 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
   whitespace) and are not validated. No namespace prefix is resolved, neither in a `QName`
   value nor in `xsi:type`: the latter's prefix is kept in `TValue.Namespace`, declared or
   not, and the type is chosen by the local name alone. `SameResultID` and
-  `ItemResult.Failed` compare local names only, too.
+  `ItemResult.Failed` look at local names only, too. The text of a `ResultID` is chosen by the
+  prefix as sent and then by the local name (see [Errors](#errors)), not by the namespace: two
+  prefixes for one namespace match by the local name, and one prefix bound to two namespaces in
+  different elements can't be told apart.
 - A null element (`xsi:nil="true"`) is `""` in an `ArrayOfString` and `nil` in an
   `ArrayOfAnyType`; in numeric, boolean and `dateTime` arrays it is an error.
 - The known types are those listed in the documentation of `TValue`. Any other one, e.g.
@@ -621,7 +659,9 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
 ### What requests can't express
 - `Write` sends a `time.Time` with `Type: "date"` or `"time"`, and a `duration`, with that
   `xsi:type`, not as the `dateTime` or `string` with a `ValueTypeQualifier` that the
-  specification describes (section 2.7.1).
+  specification describes (section 2.7.1). The type is not changed and no qualifier is added:
+  for that form, set `Type` to `"dateTime"` or `"string"` and `TItem.ValueTypeQualifier` to the
+  intended type yourself, see [Write](#write).
 - `Read` can set `MaxAge` for the list and per item, but no `ReqType` and no list-level
   `ItemPath`. `Subscribe` sets `DeadBand`, `RequestedSamplingRate` and `EnableBuffering`
   per item only, not for the list, and has no `ReqType` or list-level `ItemPath`.

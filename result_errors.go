@@ -10,14 +10,19 @@ import (
 type OpcError struct {
 	// ID is the ResultID as sent. It is a QName that servers qualify differently -
 	// unprefixed ("E_UNKNOWNITEMNAME") or with a prefix that may differ on every
-	// element ("ns3:E_INVALIDITEMPATH") - so compare it with SameResultID.
+	// element ("ns3:E_INVALIDITEMPATH") - so compare it with SameResultID. The namespace
+	// a prefix stands for is not resolved: two prefixes for one namespace match by the
+	// local name only, and one prefix bound to different namespaces on different elements
+	// can't be told apart.
 	ID   string
 	Text string
 }
 
 // ItemResult is an item of a response that the server marked with a ResultID - an
 // error code (E_...) or a success code (S_..., e.g. S_CLAMP) - together with the
-// verbose text for that ResultID, if the response contained one.
+// verbose text for that ResultID, if the response contained one: the text of the first
+// <Errors> element with the same ID, or if there is none, of the first one with the same
+// local name; see OpcErrors.TextFor.
 type ItemResult struct {
 	ItemName         string
 	ItemPath         string
@@ -75,29 +80,53 @@ func (e *OpcErrors) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	return nil
 }
 
-// TextFor returns the text sent for resultID, matching IDs with SameResultID.
+// TextFor returns the text sent for resultID: that of the first entry whose ID is the same
+// text apart from surrounding whitespace, or if there is none, of the first entry that
+// SameResultID matches, i.e. with any prefix. ItemResult.Text is chosen the same way. The
+// namespaces that the prefixes stand for are not compared, see OpcError.ID.
 func (e OpcErrors) TextFor(resultID string) (string, bool) {
+	id := strings.Trim(resultID, xmlWhitespace)
+	text, found := "", false
 	for _, entry := range e.Entries {
-		if SameResultID(entry.ID, resultID) {
+		if strings.Trim(entry.ID, xmlWhitespace) == id {
 			return entry.Text, true
 		}
+		if !found && SameResultID(entry.ID, resultID) {
+			text, found = entry.Text, true
+		}
 	}
-	return "", false
+	return text, found
 }
 
-// textsByLocalName maps the local name of every entry's ID to its text. Like TextFor, it
-// takes the first of several entries with the same local name, even if that one has no
-// text. Pairing many items with their texts must use it instead of TextFor: both numbers
-// are chosen by the server, so a search through all entries per item could take hours.
-func (e OpcErrors) textsByLocalName() map[string]string {
-	texts := make(map[string]string)
+// errorTexts holds the text of every entry of an OpcErrors by its ID without surrounding
+// whitespace and by the local name of its ID. Like TextFor, both take the first of several
+// entries with the same key, even if that one has no text. Pairing many items with their
+// texts must use it instead of TextFor: both numbers are chosen by the server, so a search
+// through all entries per item could take hours.
+type errorTexts struct {
+	byID, byLocalName map[string]string
+}
+
+func (e OpcErrors) texts() errorTexts {
+	texts := errorTexts{byID: make(map[string]string), byLocalName: make(map[string]string)}
 	for _, entry := range e.Entries {
-		name := resultIDLocalName(entry.ID)
-		if _, exists := texts[name]; !exists {
-			texts[name] = entry.Text
+		id, name := strings.Trim(entry.ID, xmlWhitespace), resultIDLocalName(entry.ID)
+		if _, exists := texts.byID[id]; !exists {
+			texts.byID[id] = entry.Text
+		}
+		if _, exists := texts.byLocalName[name]; !exists {
+			texts.byLocalName[name] = entry.Text
 		}
 	}
 	return texts
+}
+
+// textFor returns the same text as OpcErrors.TextFor, empty if there is none.
+func (t errorTexts) textFor(resultID string) string {
+	if text, exists := t.byID[strings.Trim(resultID, xmlWhitespace)]; exists {
+		return text
+	}
+	return t.byLocalName[resultIDLocalName(resultID)]
 }
 
 // firstErrorCode returns the ID of the first <Errors> element that names an error code
@@ -120,7 +149,7 @@ func firstErrorCode(errs OpcErrors, items []ItemResult) string {
 
 func itemResultsOf(items []TItem, errs OpcErrors) []ItemResult {
 	var results []ItemResult
-	texts := errs.textsByLocalName()
+	texts := errs.texts()
 	for _, item := range items {
 		if item.Error == "" {
 			continue
@@ -130,7 +159,7 @@ func itemResultsOf(items []TItem, errs OpcErrors) []ItemResult {
 			ItemPath:         item.ItemPath,
 			ClientItemHandle: item.ClientItemHandle,
 			ResultID:         item.Error,
-			Text:             texts[resultIDLocalName(item.Error)],
+			Text:             texts.textFor(item.Error),
 		})
 	}
 	return results
@@ -168,14 +197,14 @@ func (t TSubscriptionPolledRefresh) ItemResults() []ItemResult {
 // that carries a ResultID, paired with its text; see TRead.ItemResults.
 func (t TGetProperties) ItemResults() []ItemResult {
 	var results []ItemResult
-	texts := t.Response.Errors.textsByLocalName()
+	texts := t.Response.Errors.texts()
 	for _, list := range t.Response.PropertyList {
 		if list.ResultId != "" {
 			results = append(results, ItemResult{
 				ItemName: list.ItemName,
 				ItemPath: list.ItemPath,
 				ResultID: list.ResultId,
-				Text:     texts[resultIDLocalName(list.ResultId)],
+				Text:     texts.textFor(list.ResultId),
 			})
 		}
 		results = append(results, propertyResultsOf(list.ItemName, list.ItemPath, list.Properties, texts)...)
@@ -187,16 +216,16 @@ func (t TGetProperties) ItemResults() []ItemResult {
 // ResultID, paired with its text; see TRead.ItemResults.
 func (t TBrowse) ItemResults() []ItemResult {
 	var results []ItemResult
-	texts := t.Response.Errors.textsByLocalName()
+	texts := t.Response.Errors.texts()
 	for _, element := range t.Response.Elements {
 		results = append(results, propertyResultsOf(element.ItemName, element.ItemPath, element.Properties, texts)...)
 	}
 	return results
 }
 
-// propertyResultsOf takes the texts as returned by textsByLocalName, because it is called
-// once per element or property list of a response.
-func propertyResultsOf(itemName, itemPath string, properties []TProperties, texts map[string]string) []ItemResult {
+// propertyResultsOf takes the texts as returned by OpcErrors.texts, because it is called once
+// per element or property list of a response.
+func propertyResultsOf(itemName, itemPath string, properties []TProperties, texts errorTexts) []ItemResult {
 	var results []ItemResult
 	for _, property := range properties {
 		if property.ResultId == "" {
@@ -207,7 +236,7 @@ func propertyResultsOf(itemName, itemPath string, properties []TProperties, text
 			ItemPath: itemPath,
 			Property: property.Name,
 			ResultID: property.ResultId,
-			Text:     texts[resultIDLocalName(property.ResultId)],
+			Text:     texts.textFor(property.ResultId),
 		})
 	}
 	return results

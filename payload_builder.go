@@ -3,6 +3,7 @@ package gopcxmlda
 import (
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -21,6 +22,16 @@ func checkHandleCount(itemCount int, clientItemHandles []string) error {
 	if len(clientItemHandles) != itemCount {
 		return fmt.Errorf("gopcxmlda: got %d ClientItemHandles for %d items, lengths must match",
 			len(clientItemHandles), itemCount)
+	}
+	return nil
+}
+
+// checkHasItems returns an error if there are no items. The schema allows an empty item list
+// only for code generation tools, the text of the specification does not (sections 3.3.1,
+// 3.4.1 and 3.5.1).
+func checkHasItems(operation string, items []TItem) error {
+	if len(items) == 0 {
+		return fmt.Errorf("gopcxmlda: %s needs at least one item", operation)
 	}
 	return nil
 }
@@ -208,6 +219,9 @@ func buildReadPayload(s *Server, ClientRequestHandle *string, ClientItemHandles 
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
 		return "", err
 	}
+	if err := checkHasItems("Read", items); err != nil {
+		return "", err
+	}
 	// MaxAge belongs on the item list, not in <Options>, so it is taken out of the
 	// options map before the rest is rendered as RequestOptions attributes.
 	listMaxAge, options, err := splitMaxAgeOption(options)
@@ -270,9 +284,9 @@ type xmlBrowseRequest struct {
 }
 
 func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string, namespace string, options TBrowseOptions) (string, error) {
-	// MaxElementsReturned is an xs:int.
-	if int64(options.MaxElementsReturned) > math.MaxInt32 {
-		return "", fmt.Errorf("gopcxmlda: MaxElementsReturned %d is out of range, must be at most %d",
+	// MaxElementsReturned is an xs:int, and a number of elements.
+	if options.MaxElementsReturned < 0 || int64(options.MaxElementsReturned) > math.MaxInt32 {
+		return "", fmt.Errorf("gopcxmlda: MaxElementsReturned %d is out of range, must be between 0 and %d",
 			options.MaxElementsReturned, math.MaxInt32)
 	}
 	body := xmlBrowseRequest{
@@ -578,11 +592,49 @@ func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
 }
 
 type xmlWriteItem struct {
-	XMLName          xml.Name
-	ItemName         string `xml:"ItemName,attr,omitempty"`
-	ItemPath         string `xml:"ItemPath,attr,omitempty"`
-	ClientItemHandle string `xml:"ClientItemHandle,attr"`
-	Value            xmlWriteValue
+	XMLName            xml.Name
+	ItemName           string `xml:"ItemName,attr,omitempty"`
+	ItemPath           string `xml:"ItemPath,attr,omitempty"`
+	ClientItemHandle   string `xml:"ClientItemHandle,attr"`
+	ValueTypeQualifier string `xml:"ValueTypeQualifier,attr,omitempty"`
+	Value              xmlWriteValue
+}
+
+// writeTypeQualifier returns the ValueTypeQualifier to send for that of an item, empty for
+// none. It is a QName, and one read from a response has a prefix the server chose, which the
+// request may not declare: the local name decides, and is sent with the prefix xsd. Only the
+// types that the specification has a qualifier for are sent (section 2.7.1). A server may set
+// another one on a value of any other type, where it is to be ignored (section 3.1.5).
+func writeTypeQualifier(qualifier string) string {
+	local := strings.Trim(qualifier, xmlWhitespace)
+	if _, name, found := strings.Cut(local, ":"); found {
+		local = name
+	}
+	switch local {
+	case "date", "time", "duration":
+		return "xsd:" + local
+	}
+	return ""
+}
+
+// qualifiedDuration returns the text of an xsd:duration for a time.Duration, or a pointer to
+// one, that is sent as a string under the qualifier duration, the form in which the
+// specification transmits a duration (section 2.7.1). The qualifier calls the text a duration,
+// which Go's form of it, e.g. "1h30m0s", is not. Any other value is returned as it is;
+// qualifier is one that writeTypeQualifier returned.
+func qualifiedDuration(typ, qualifier string, value interface{}) interface{} {
+	if typ != "string" || qualifier != "xsd:duration" {
+		return value
+	}
+	switch d := value.(type) {
+	case time.Duration:
+		return formatXsdDuration(d)
+	case *time.Duration:
+		if d != nil {
+			return formatXsdDuration(*d)
+		}
+	}
+	return value
 }
 
 type xmlWriteItemList struct {
@@ -597,30 +649,69 @@ type xmlWriteRequest struct {
 	ItemList            xmlWriteItemList
 }
 
+// returnValuesOnReplyOption is the key of Write's options map that sets the attribute of that
+// name. RequestOptions has no such attribute, so it is taken out of the options.
+const returnValuesOnReplyOption = "ReturnValuesOnReply"
+
+// splitReturnValuesOnReplyOption separates ReturnValuesOnReply, which is true if the key is
+// absent, from the options to render as <Options> attributes. The caller's map is left
+// untouched.
+func splitReturnValuesOnReplyOption(options map[string]interface{}) (bool, map[string]interface{}, error) {
+	raw, ok := options[returnValuesOnReplyOption]
+	if !ok {
+		return true, options, nil
+	}
+	rest := mergeOptions(options, nil)
+	delete(rest, returnValuesOnReplyOption)
+	switch value := raw.(type) {
+	case bool:
+		return value, rest, nil
+	case string:
+		switch strings.Trim(value, xmlWhitespace) {
+		case "true", "1":
+			return true, rest, nil
+		case "false", "0":
+			return false, rest, nil
+		}
+		return false, nil, fmt.Errorf("gopcxmlda: option %q: %q is not a boolean, must be \"true\", \"false\", \"1\" or \"0\"",
+			returnValuesOnReplyOption, value)
+	}
+	return false, nil, fmt.Errorf("gopcxmlda: option %q has unsupported type %T, want a bool", returnValuesOnReplyOption, raw)
+}
+
 func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequestHandle *string,
 	ClientItemHandles *[]string, options map[string]interface{}) (string, error) {
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
 		return "", err
 	}
+	if err := checkHasItems("Write", items); err != nil {
+		return "", err
+	}
+	returnValuesOnReply, options, err := splitReturnValuesOnReplyOption(options)
+	if err != nil {
+		return "", err
+	}
 
 	// make sure all items have a (correct) opc-xml-da type
-	items, err := setOpcXmlDaTypes(items)
+	items, err = setOpcXmlDaTypes(items)
 	if err != nil {
 		return "", err
 	}
 
 	writeItems := make([]xmlWriteItem, len(items))
 	for i, item := range items {
+		qualifier := writeTypeQualifier(item.ValueTypeQualifier)
 		writeItems[i] = xmlWriteItem{
-			XMLName:          xml.Name{Local: namespace + ":Items"},
-			ItemName:         item.ItemName,
-			ItemPath:         item.ItemPath,
-			ClientItemHandle: (*ClientItemHandles)[i],
+			XMLName:            xml.Name{Local: namespace + ":Items"},
+			ItemName:           item.ItemName,
+			ItemPath:           item.ItemPath,
+			ClientItemHandle:   (*ClientItemHandles)[i],
+			ValueTypeQualifier: qualifier,
 			Value: xmlWriteValue{
 				XMLName:   xml.Name{Local: namespace + ":Value"},
 				Namespace: namespace,
 				Type:      item.Value.Type,
-				Value:     item.Value.Value,
+				Value:     qualifiedDuration(item.Value.Type, qualifier, item.Value.Value),
 				at:        fmt.Sprintf("value of item %d (%q)", i, item.ItemName),
 			},
 		}
@@ -638,7 +729,7 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 
 	body := xmlWriteRequest{
 		XMLName:             xml.Name{Local: namespace + ":Write"},
-		ReturnValuesOnReply: true,
+		ReturnValuesOnReply: returnValuesOnReply,
 		Options:             xmlOpts,
 		ItemList: xmlWriteItemList{
 			XMLName: xml.Name{Local: namespace + ":ItemList"},
@@ -681,6 +772,9 @@ type xmlSubscribeRequest struct {
 func buildSubscribePayload(namespace string, items []TItem, ClientRequestHandle *string, ClientItemHandles *[]string,
 	returnValuesOnReply bool, subscriptionPingRate uint, options map[string]interface{}) (string, error) {
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
+		return "", err
+	}
+	if err := checkHasItems("Subscribe", items); err != nil {
 		return "", err
 	}
 	// SubscriptionPingRate and RequestedSamplingRate are an xs:int, and the deadband is a
@@ -771,6 +865,10 @@ type xmlSubscriptionPolledRefreshRequest struct {
 
 func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace string, ClientRequestHandle *string,
 	SubscriptionPingRate uint, options map[string]interface{}, ServerTime TServerTime) (string, error) {
+	// "at least one handle is required" (section 3.6.1), and an empty text is none.
+	if serverSubHandle == "" {
+		return "", errors.New("gopcxmlda: SubscriptionPolledRefresh needs a serverSubHandle")
+	}
 	holdTime, err := calcHoldTime(SubscriptionPingRate, ServerTime)
 	if err != nil {
 		return "", err

@@ -510,6 +510,9 @@ func TestGoDurationIsSentAsXsdDuration(t *testing.T) {
 		r.checkSent(t, TValue{Type: "duration", Value: tc.value}, tc.want)
 	}
 	r.checkSent(t, TValue{Value: time.Second}, "")
+	// Under any other type it keeps Go's form, which is no decimal literal.
+	r.checkSent(t, TValue{Type: "double", Value: 90 * time.Minute}, "1h30m0s")
+	r.checkSent(t, TValue{Type: "decimal", Value: 90 * time.Minute}, "")
 }
 
 // TestSliceOfANamedByteTypeIsNoByteSlice pins down that only the elements' own type byte makes

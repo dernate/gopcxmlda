@@ -1035,6 +1035,51 @@ func TestInvalidHandleAndFailedItemAreBothReported(t *testing.T) {
 	}
 }
 
+// TestEmptyInvalidHandlesNameNoHandle checks that an empty or null <InvalidServerSubHandles>
+// is ignored (p. 28, section 3.1.2: null parameters; p. 64, section 3.6.2: 0 or more handles):
+// it neither makes the call fail nor shows up next to a handle that is invalid, and the items
+// of the refresh are returned.
+func TestEmptyInvalidHandlesNameNoHandle(t *testing.T) {
+	const empty, null = `<InvalidServerSubHandles/>`, `<InvalidServerSubHandles xsi:nil="true"/>`
+	for _, tc := range []struct {
+		name, elements string
+		handles        []string
+	}{
+		{"empty", empty, nil},
+		{"start and end tag", `<InvalidServerSubHandles></InvalidServerSubHandles>`, nil},
+		{"xsi:nil", null, nil},
+		{"several", empty + null, nil},
+		{"mixed", empty + `<InvalidServerSubHandles>sub1</InvalidServerSubHandles>` + null + `<InvalidServerSubHandles>sub2</InvalidServerSubHandles>`,
+			[]string{"sub1", "sub2"}},
+		// Only empty text is no handle, nothing is trimmed.
+		{"blank", `<InvalidServerSubHandles> </InvalidServerSubHandles>`, []string{" "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := bodyServer(t, `<SubscriptionPolledRefreshResponse `+valueNamespaces+`>`+tc.elements+
+				`<RItemList SubscriptionHandle="sub3"><Items ItemName="Power"><Value xsi:type="xsd:int">75</Value></Items></RItemList>`+
+				`</SubscriptionPolledRefreshResponse>`)
+			crh := ""
+			r, err := s.SubscriptionPolledRefresh(context.Background(), "sub3", 0, "", &crh, nil, TServerTime{})
+			var invalid *InvalidServerSubHandlesError
+			if tc.handles == nil {
+				if err != nil {
+					t.Errorf("expected no error, got: %v", err)
+				}
+			} else if !errors.As(err, &invalid) || !reflect.DeepEqual(invalid.Handles, tc.handles) {
+				t.Errorf("expected an *InvalidServerSubHandlesError for %q, got: %v", tc.handles, err)
+			}
+			if got := r.Response.InvalidServerSubHandles; !reflect.DeepEqual(got, tc.handles) {
+				t.Errorf("expected the handles %#v, got %#v", tc.handles, got)
+			}
+			if items := r.Response.ItemList.Items; len(items) != 1 {
+				t.Errorf("expected the item along with the handles, got %+v", items)
+			} else {
+				assertValue(t, "item", items[0].Value, "int", 75)
+			}
+		})
+	}
+}
+
 // TestInvalidResponseTimesDiscardTheResponse checks that a ReplyTime or RcvTime that is no
 // xsd:dateTime (WSDL, p. 84) fails the call, like any other value that can't be decoded, for
 // every operation that returns a ReplyBase: the ReplyTime is what a caller of
