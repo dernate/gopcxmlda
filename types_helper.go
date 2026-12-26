@@ -467,7 +467,8 @@ func (v *TValue) decodeArrayOfAnyType(d *xml.Decoder, start *xml.StartElement) e
 // xsdDateTime decodes an xsd:dateTime. Unlike time.Time's own text decoding (strict RFC
 // 3339), it also accepts the timezone-less form XML Schema allows
 // ("2026-09-25T15:38:06.5"), which is interpreted as UTC, and the form for the end of a day
-// ("2026-09-25T24:00:00"), which is the first instant of the following day.
+// ("2026-09-25T24:00:00"), which is the first instant of the following day. An offset is
+// limited to the range of XML Schema, see validZone.
 type xsdDateTime time.Time
 
 func (t *xsdDateTime) UnmarshalText(text []byte) error {
@@ -484,6 +485,13 @@ func (t *xsdDateTime) UnmarshalText(text []byte) error {
 // comes before it, up to the T, and the zone designator.
 var endOfDay = regexp.MustCompile(`^(.*T)?24:00:00(?:\.0+)?(Z|[+-][0-9]{2}:[0-9]{2})?$`)
 
+// validZone matches a text that ends with a zone designator XML Schema Part 2 (section
+// 3.2.7.3) allows: Z or an offset from -14:00 to +14:00 with minutes up to 59. time.Parse
+// accepts larger offsets, and how large depends on the Go version. Match only a text that
+// time.Parse has read with a zone, as the end of a plain date or time isn't one.
+var validZone = regexp.MustCompile(`(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))$`)
+
+// parseXsdDateTime decodes an xsd:dateTime in the forms described at xsdDateTime.
 func parseXsdDateTime(value string) (time.Time, error) {
 	value = strings.TrimSpace(value)
 	if m := endOfDay.FindStringSubmatch(value); m != nil {
@@ -500,7 +508,7 @@ func parseXsdDateTime(value string) (time.Time, error) {
 		}
 		return next, nil
 	}
-	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil && validZone.MatchString(value) {
 		return parsed, nil
 	}
 	// Without a zone designator, time.Parse returns the time in UTC.
@@ -514,8 +522,9 @@ func parseXsdDateTime(value string) (time.Time, error) {
 // parseXsdDateOrTime decodes an xsd:date ("2026-09-25", midnight) or an xsd:time
 // ("15:38:06.5", on January 1st of year 0) into a time.Time, the way the specification
 // maps both to VT_DATE. The zone designator is optional; without one, UTC applies (as
-// for xsd:dateTime). The time 24:00:00 is the same as 00:00:00, also on January 1st: a time
-// recurs every day, so there is no following day to move on to.
+// for xsd:dateTime), and its offset is limited as described at validZone. The time 24:00:00
+// is the same as 00:00:00, also on January 1st: a time recurs every day, so there is no
+// following day to move on to.
 func parseXsdDateOrTime(typ, value string) (time.Time, error) {
 	layout := "2006-01-02"
 	if typ == "time" {
@@ -526,7 +535,7 @@ func parseXsdDateOrTime(typ, value string) (time.Time, error) {
 	if m := endOfDay.FindStringSubmatch(value); m != nil && typ == "time" {
 		text = m[1] + "00:00:00" + m[2]
 	}
-	if parsed, err := time.Parse(layout+"Z07:00", text); err == nil {
+	if parsed, err := time.Parse(layout+"Z07:00", text); err == nil && validZone.MatchString(text) {
 		return parsed, nil
 	}
 	parsed, err := time.Parse(layout, text)
