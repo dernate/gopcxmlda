@@ -19,7 +19,9 @@ import (
 // 1.0 can carry: tab, LF, CR and everything from U+0020 on except surrogates, U+FFFE and
 // U+FFFF. Otherwise the method returns an error and sends nothing. The keys of an options
 // map also have to be XML names, as they become attribute names; XML whitespace around them
-// is trimmed, see Read.
+// is trimmed, see Read. A namespace argument is the prefix the request gives the OPC XML-DA
+// namespace: it has to be an XML name without a colon, and none of SOAP-ENV, SOAP-ENC, xsi,
+// xsd, xml and xmlns, which are bound to other namespaces.
 //
 // Responses have to be UTF-8; another encoding is an error. The README says how a custom
 // Client can convert it.

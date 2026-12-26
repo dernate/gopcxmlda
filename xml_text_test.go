@@ -290,6 +290,44 @@ func TestTextXMLCanCarryArrivesUnchanged(t *testing.T) {
 	}
 }
 
+// TestNamespaceHasToBeAFreePrefix pins down that the namespace argument, which is written as
+// the prefix of the OPC XML-DA namespace, has to be a name without a colon and none that the
+// request binds to another namespace already.
+func TestNamespaceHasToBeAFreePrefix(t *testing.T) {
+	var request []byte
+	s := answeringServer(t, &request)
+	for _, position := range textPositions() {
+		if position.part != "namespace" {
+			continue
+		}
+		t.Run(position.name, func(t *testing.T) {
+			for _, prefix := range []string{"a b", "1x", "-a", "a:b", ":", `a"b`, "<x", "x>", "a=b", "a/b",
+				"xsd", "xsi", "SOAP-ENV", "SOAP-ENC", "xml", "xmlns"} {
+				request = nil
+				err := position.call(&Server{Url: s.Url}, prefix)
+				if err == nil || !strings.Contains(err.Error(), "namespace") || !strings.Contains(err.Error(), strconv.Quote(prefix)) {
+					t.Errorf("prefix %q: expected an error naming the namespace and the prefix, got %v", prefix, err)
+				}
+				if request != nil {
+					t.Errorf("prefix %q: server contacted: %s", prefix, request)
+				}
+			}
+			for _, prefix := range []string{"o", "_p", "ns-1.x", "ü", "XSD", "xmlda"} {
+				request = nil
+				if err := position.call(&Server{Url: s.Url}, prefix); err != nil {
+					t.Errorf("prefix %q: %v", prefix, err)
+					continue
+				}
+				if !bytes.Contains(request, []byte(" xmlns:"+prefix+`="http://opcfoundation.org/webservices/XMLDA/1.0/"`)) ||
+					!bytes.Contains(request, []byte("<"+prefix+":")) {
+					t.Errorf("prefix %q not used: %s", prefix, request)
+				}
+				receivedTexts(t, request) // well-formed
+			}
+		})
+	}
+}
+
 // TestOptionKeys pins down that a key of the options map, which becomes an attribute name,
 // has to be an XML name.
 func TestOptionKeys(t *testing.T) {

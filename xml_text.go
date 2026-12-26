@@ -26,12 +26,41 @@ func checkXMLText(text string) error {
 }
 
 // xmlName matches XML 1.0's production [5] Name.
-var xmlName = regexp.MustCompile(`^[` + xmlNameStart + `][` + xmlNameStart + `\-.0-9\x{B7}\x{300}-\x{36F}\x{203F}-\x{2040}]*$`)
+var xmlName = regexp.MustCompile(`^[:` + xmlNCNameStart + `][:` + xmlNCNameStart + xmlNCNameRest + `]*$`)
 
-// xmlNameStart are the characters of XML 1.0's production [4] NameStartChar.
-const xmlNameStart = `:A-Z_a-z\x{C0}-\x{D6}\x{D8}-\x{F6}\x{F8}-\x{2FF}\x{370}-\x{37D}\x{37F}-\x{1FFF}` +
-	`\x{200C}-\x{200D}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}` +
-	`\x{FDF0}-\x{FFFD}\x{10000}-\x{EFFFF}`
+// xmlNCName matches a Name without a colon, the NCName of Namespaces in XML 1.0, which a
+// namespace prefix has to be.
+var xmlNCName = regexp.MustCompile(`^[` + xmlNCNameStart + `][` + xmlNCNameStart + xmlNCNameRest + `]*$`)
+
+// xmlNCNameStart are the characters of XML 1.0's production [4] NameStartChar but the colon,
+// xmlNCNameRest those that production [4a] NameChar adds to them.
+const (
+	xmlNCNameStart = `A-Z_a-z\x{C0}-\x{D6}\x{D8}-\x{F6}\x{F8}-\x{2FF}\x{370}-\x{37D}\x{37F}-\x{1FFF}` +
+		`\x{200C}-\x{200D}\x{2070}-\x{218F}\x{2C00}-\x{2FEF}\x{3001}-\x{D7FF}\x{F900}-\x{FDCF}` +
+		`\x{FDF0}-\x{FFFD}\x{10000}-\x{EFFFF}`
+	xmlNCNameRest = `\-.0-9\x{B7}\x{300}-\x{36F}\x{203F}-\x{2040}`
+)
+
+// boundPrefixes are the prefixes that can't be given to the OPC XML-DA namespace: those the
+// envelope binds to other namespaces, see EnvelopeOpen1, and the two XML reserves.
+var boundPrefixes = map[string]bool{"SOAP-ENV": true, "SOAP-ENC": true, "xsi": true, "xsd": true, "xml": true, "xmlns": true}
+
+// checkNamespacePrefix returns an error if namespace can't be the prefix of the OPC XML-DA
+// namespace in a request. It is written as it is, into element names and its own declaration,
+// so anything but a free NCName would give a request that is not well-formed or whose names
+// mean something else.
+func checkNamespacePrefix(namespace string) error {
+	if err := checkXMLText(namespace); err != nil {
+		return fmt.Errorf("gopcxmlda: namespace: %w", err)
+	}
+	if !xmlNCName.MatchString(namespace) {
+		return fmt.Errorf("gopcxmlda: namespace %q is not a valid prefix: it has to be an XML name without a colon", namespace)
+	}
+	if boundPrefixes[namespace] {
+		return fmt.Errorf("gopcxmlda: namespace %q is a prefix that the request or XML itself binds to another namespace", namespace)
+	}
+	return nil
+}
 
 // checkRequestText runs checkXMLText on every string in a request struct that is about to be
 // marshalled, so that a field added later is covered too. path names v in the error. The

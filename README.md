@@ -79,6 +79,11 @@ CR and everything from U+0020 on except surrogates, U+FFFE and U+FFFF. Otherwise
 returns an error and sends nothing, instead of sending U+FFFD in place of the character. A
 string with arbitrary bytes can be written as `[]byte`, which is sent as `base64Binary`.
 
+The `namespace` argument of the methods is the prefix that the request gives the OPC XML-DA
+namespace (`ns0` if it is empty). It has to be an XML name without a colon, and none of
+`SOAP-ENV`, `SOAP-ENC`, `xsi`, `xsd`, `xml` and `xmlns`, which are bound to other namespaces;
+otherwise the method returns an error and sends nothing.
+
 ### Redirects
 Redirects are not followed: if the server answers with one, the call returns an error that
 names the target, so that you can set `Url` to it (e.g. from `http` to `https`). If you set
