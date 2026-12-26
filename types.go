@@ -144,7 +144,7 @@ type TItem struct {
 	ClientItemHandle string    `xml:"ClientItemHandle,attr"`
 	ItemName         string    `xml:"ItemName,attr"`
 	Value            TValue    `xml:"Value"`
-	Quality          TQuality  `xml:"Quality"` // zero if no <Quality> element was sent, see TQuality
+	Quality          TQuality  `xml:"Quality"` // zero if none was sent; with a value and no error that means good, see TQuality
 	ItemPath         string    `xml:"ItemPath,attr"`
 	Error            string    `xml:"ResultID,attr"`
 	// ValueTypeQualifier is set by the server (on responses only) when the value's
@@ -269,9 +269,10 @@ type TValue struct {
 // are kept as sent.
 //
 // Without a <Quality> element the TItem's Quality is the zero value, all fields empty, so
-// that "not sent" can be told from "sent". The specification makes the element optional
-// and does not say what its absence means; it only says that values and quality "are
-// returned according to the value's quality" (section 3.1.6).
+// that "not sent" can be told from "sent". The specification makes the element optional and
+// says that a "Good" quality may result in no QualityField, while for "Bad" or "Uncertain"
+// one "will be returned" (section 3.1.5). An item with a value and no error ResultID but an
+// empty QualityField is therefore good.
 type TQuality struct {
 	VendorField  string `xml:"VendorField,attr"`
 	LimitField   string `xml:"LimitField,attr"`

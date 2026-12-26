@@ -206,6 +206,9 @@ An item's `Value.Value` is `nil` if the server returned no value for it or a nul
 below. Check for `nil` before using a type assertion that panics. The same applies to the
 values returned by `Subscribe`, `SubscriptionPolledRefresh`, `Browse` and `GetProperties`.
 
+A server may leave out the quality of a good value: an empty `Quality.QualityField` on an
+item with a value and no error code means good. So check for `""` as well as `"good"`.
+
 A number or boolean that the server sends empty without `xsi:nil="true"` is not read as 0
 or `false`: the call returns an error and nothing of the response. The same holds for an
 empty element of a numeric or boolean array, even one marked `xsi:nil`.
