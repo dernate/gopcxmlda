@@ -29,10 +29,10 @@ func checkHandleCount(itemCount int, clientItemHandles []string) error {
 // envelope for namespace. Using encoding/xml for the body (instead of hand-built
 // strings) guarantees that all element/attribute content is properly XML-escaped. Text that
 // XML can't carry is an error, see checkRequestText; namespace is checked on its own, as it
-// is also written as it is.
+// is written as it is, see checkNamespacePrefix.
 func marshalPayload(namespace string, body interface{}) (string, error) {
-	if err := checkXMLText(namespace); err != nil {
-		return "", fmt.Errorf("gopcxmlda: namespace: %w", err)
+	if err := checkNamespacePrefix(namespace); err != nil {
+		return "", err
 	}
 	if err := checkRequestText(reflect.ValueOf(body), ""); err != nil {
 		return "", err
