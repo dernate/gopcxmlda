@@ -312,12 +312,19 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // ReturnValuesOnReply is always sent as true.
 //
-// A number outside the range of its integer type (byte, short, int, long and their unsigned
-// forms), inferred or set, single value or array element, is an error, and nothing is sent.
-// A Go int or uint is inferred as int or unsignedInt, which are 32-bit; pass larger values as
-// int64 or uint64 (long, unsignedLong). A fraction, an infinity or NaN for an integer type and
-// a finite number beyond the range of float for that type are errors, too. Strings are not
-// checked, except for decimal.
+// A number that doesn't fit its type, inferred or set, single value or array element, is an
+// error, and nothing is sent. What is checked depends on the type:
+//   - byte, short, int, long and their unsigned forms: a value of any Go type but a string whose
+//     text is an integer, e.g. a Go integer or a *big.Int, has to be in range. A Go float, a
+//     *big.Float and a *big.Rat also have to have such a text, so a fraction, an infinity and
+//     NaN are errors.
+//   - float: a finite Go float must not be beyond the range of float. Other types, e.g. a
+//     *big.Float or *big.Int, are not checked.
+//   - decimal: the text has to be a decimal literal, even that of a string.
+//
+// Everything else is sent in its text form unchecked, e.g. a string or a bool as int, or a type
+// with a String method returning "1.5". A Go int or uint is inferred as int or unsignedInt,
+// which are 32-bit; pass larger values as int64 or uint64 (long, unsignedLong).
 //
 // A time.Time is sent in its own zone, or in UTC if its zone offset is not a whole number of
 // minutes; a date then keeps its day, and its offset is cut to minutes. A zone offset beyond 14
@@ -501,8 +508,8 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // when the Client is created, or the Timeout of a Client you supplied; a deadline of ctx
 // applies too.
 //
-// A HoldTime outside the years 0 to 9999, e.g. because of a huge hold offset, or a ServerTime with a zone offset beyond 14 hours,
-// is an error, and nothing is sent.
+// A HoldTime outside the years 0 to 9999, e.g. because of a huge hold offset, or a ServerTime
+// with a zone offset beyond 14 hours, is an error, and nothing is sent.
 //
 // With the zero TServerTime{} the request has no HoldTime, and the server then ignores the
 // WaitTime too: calls in a loop are not slowed down by the server.

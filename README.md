@@ -273,6 +273,10 @@ if errors.As(err, &opcErr) {
 fmt.Println(readResponse.ItemResults())
 ```
 
+The option also takes a `time.Duration`, which is cut to whole milliseconds. A negative one is
+an error, even one of less than a millisecond, as is every value outside 0 to `math.MaxInt32`
+milliseconds.
+
 Omitting `MaxAge` at both levels means the same as `0` per the specification, but leaves
 it to the server to actually implement that default.
 
@@ -482,6 +486,8 @@ A returned `TProperties.Name` carries whatever prefix the server chose
 (`ns1:accessRights` or `accessRights`), so compare the local name.
 
 ### Errors
+Every method returns an error, and doesn't panic, when it is called on a nil `*Server`.
+
 A SOAP fault is returned as `*SoapFaultError`, even if it has no faultcode. A response with
 neither a SOAP fault nor the response element of the called operation, such as the login
 page of a proxy, is an error too, and nothing of it is returned.
@@ -563,6 +569,10 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
 - A response with a value that nests deeper is discarded with an error. For such a value,
   `Write` returns an error without contacting the server; a slice that contains itself is one,
   too.
+- The limit is one of depth, not of size, when writing. A value whose slices share their
+  children, e.g. `n = []interface{}{n, n}` repeated level by level, doubles with each level and
+  can take arbitrarily long and much memory well below the limit. The library doesn't detect
+  that.
 - An array within an `ArrayOfAnyType` is read as a `[]interface{}` and written back as an
   `ArrayOfAnyType` itself, whose elements then do count. A typed array read on the last level
   can therefore not be written back, unless it is empty.
