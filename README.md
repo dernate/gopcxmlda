@@ -381,7 +381,8 @@ returns an error without contacting the server for a zone offset beyond 14 hours
 direction and, except for a `time`, which has no year, for a year outside 0 to 9999.
 A `time.Duration` or `*time.Duration` with `Type: "duration"` is sent as an `xsd:duration`, e.g.
 `PT1H30M`. So is one with `Type: "string"` in an item whose `ValueTypeQualifier` is `duration`;
-with any other `Type`, or as a `string` without that qualifier, it is sent in Go's form.
+with any other `Type`, or as a `string` without that qualifier, it is sent in Go's form, e.g.
+`1h30m0s`, which is an error for a `decimal`.
 
 A string value, like every other text, has to be one XML can carry, see
 [Text in requests](#text-in-requests).
