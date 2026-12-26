@@ -78,8 +78,9 @@ func TestResponseCutOffInTransitIsAnError(t *testing.T) {
 }
 
 // TestUnexpectedStatusKeepsAUsableResponse checks a complete response with a status other
-// than 200: the status is an error, but what the server sent is returned as well. SOAP 1.1
-// (section 6.2) has 200 for a response, so this is a pin, nothing documents it.
+// than 200: the status is an error, but what the server sent is returned as well, as the
+// README says in "Redirects". Redirects and status 101 are the exceptions, see
+// TestRedirectIsAnErrorAndNotFollowed and TestSwitchingProtocolsIsAnErrorWithoutReading.
 func TestUnexpectedStatusKeepsAUsableResponse(t *testing.T) {
 	for _, status := range []int{http.StatusCreated, http.StatusInternalServerError} {
 		s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {

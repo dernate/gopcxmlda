@@ -51,7 +51,8 @@ var responseCalls = func() []responseCall {
 	}
 }()
 
-// fuzzedStatuses are HTTP statuses of responses that have a body and are no redirect.
+// fuzzedStatuses are HTTP statuses of responses that have a body and are no redirect. The
+// body of a redirect is never returned, see TestRedirectIsAnErrorAndNotFollowed.
 var fuzzedStatuses = []int{http.StatusOK, http.StatusInternalServerError, http.StatusAccepted, http.StatusBadRequest,
 	http.StatusUnauthorized, http.StatusNotFound, http.StatusUnsupportedMediaType, http.StatusServiceUnavailable}
 
@@ -232,6 +233,9 @@ func FuzzResponse(f *testing.F) {
 		// One item can't be decoded.
 		`<RItemList><Items ItemName="Plant/A"><Value xsi:type="xsd:int">1</Value></Items>` +
 			`<Items ItemName="Plant/B" ResultID="E_FAIL"><Value xsi:type="xsd:int">x</Value></Items></RItemList>`,
+		// Arrays nested as deep as allowed, and one level deeper.
+		`<RItemList><Items>` + nestedArrays(maxValueDepth, "") + `</Items></RItemList>`,
+		`<RItemList><Items>` + nestedArrays(maxValueDepth+1, "") + `</Items></RItemList>`,
 	} {
 		f.Add([]byte(soapEnvelope(`<ReadResponse `+valueNamespaces+`>`+content+`</ReadResponse>`)), byte(0), operations["Read"])
 	}
