@@ -80,8 +80,9 @@ func TestLogEntryIsShort(t *testing.T) {
 		body string
 		call func(s *Server) error
 	}{
-		"fault string": {`<SOAP-ENV:Fault><faultcode>Server</faultcode><faultstring>` + long + `</faultstring></SOAP-ENV:Fault>`, read},
-		"unknown type": {`<ReadResponse><RItemList><Items><Value xsi:type="` + long + `"/></Items></RItemList></ReadResponse>`, read},
+		"fault string":               {`<SOAP-ENV:Fault><faultcode>Server</faultcode><faultstring>` + long + `</faultstring></SOAP-ENV:Fault>`, read},
+		"unknown type":               {`<ReadResponse><RItemList><Items><Value xsi:type="` + long + `"/></Items></RItemList></ReadResponse>`, read},
+		"item with an invalid value": {`<ReadResponse><RItemList><Items ItemName="` + long + `"><Value xsi:type="xsd:int">x</Value></Items></RItemList></ReadResponse>`, read},
 		"handle list": {`<SubscriptionPolledRefreshResponse>` +
 			strings.Repeat(`<InvalidServerSubHandles>demo-handle</InvalidServerSubHandles>`, 5000) + `</SubscriptionPolledRefreshResponse>`, polledRefresh},
 	} {

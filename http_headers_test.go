@@ -34,7 +34,7 @@ func (h *headerRecorder) last() (contentType, soapAction string) {
 
 // callEveryMethod invokes each public Server method once and reports the operation
 // name alongside, so a test can check the headers each request was sent with.
-// Errors are ignored: the recorder answers with an empty envelope, which some methods
+// Errors are ignored: the recorder answers with an empty envelope, which the methods
 // legitimately reject, and only the request side is under test.
 func callEveryMethod(s *Server, after func(operation string)) {
 	ctx := context.Background()
@@ -118,5 +118,26 @@ func TestContentTypeOverride(t *testing.T) {
 		if contentType, _ := rec.last(); contentType != "application/soap+xml" {
 			t.Errorf("%s: expected overridden Content-Type %q, got %q", operation, "application/soap+xml", contentType)
 		}
+	})
+}
+
+// TestRequestsArePostedToTheServerURL checks where and how every request is sent: the
+// SOAP 1.1 HTTP binding of the specification's WSDL uses POST, and Server.Url is taken with
+// its path and query.
+func TestRequestsArePostedToTheServerURL(t *testing.T) {
+	var method, uri string
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		method, uri = r.Method, r.URL.RequestURI()
+		_, _ = w.Write([]byte(soapEnvelope("")))
+	})
+	defer ts.Close()
+	s.Url = s.Url.JoinPath("opc", "xmlda")
+	s.Url.RawQuery = "line=7"
+
+	callEveryMethod(s, func(operation string) {
+		if method != http.MethodPost || uri != "/opc/xmlda?line=7" {
+			t.Errorf("%s: expected POST /opc/xmlda?line=7, got %s %s", operation, method, uri)
+		}
+		method, uri = "", ""
 	})
 }

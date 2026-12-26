@@ -9,14 +9,20 @@ import (
 // SoapFaultError represents a SOAP-level fault (<SOAP-ENV:Fault>) returned by the
 // server. Use errors.As to detect it in an error returned by a Server method. FaultCode
 // and FaultString come without the whitespace that may surround them in the response,
-// except for a faultcode of only whitespace, which is kept as sent.
+// except for a faultcode of only whitespace, which is kept as sent. FaultCode is empty if
+// the server sent a fault without a faultcode. Detail is only the text directly inside
+// <detail>: child elements are dropped together with their text.
 type SoapFaultError struct {
 	FaultCode   string
 	FaultString string
 	Detail      string
 }
 
+// Error renders the three fields, or says that they are all empty.
 func (e *SoapFaultError) Error() string {
+	if *e == (SoapFaultError{}) {
+		return "the server returned a SOAP fault without faultcode and faultstring"
+	}
 	return fmt.Sprintf("Faultcode: %s, Faultstring: %s, Detail: %s", e.FaultCode, e.FaultString, e.Detail)
 }
 
@@ -29,26 +35,31 @@ const (
 	maxErrorListBytes   = 3 << 10 // of a single list, not counting the note on what is left out
 )
 
-// OpcResponseError represents an OPC-XML-DA level error reported in a response's
-// <Errors> element (as opposed to a SOAP fault). Use errors.As to detect it in an
-// error returned by a Server method. The response itself is still returned alongside
-// it.
+// OpcResponseError represents an OPC-XML-DA level error (as opposed to a SOAP fault),
+// reported by the result codes of a response. Use errors.As to detect it in an error
+// returned by a Server method. The response itself is still returned alongside it.
 //
-// Currently it is returned whenever the response has an <Errors> element with an ID.
-// That includes success codes such as S_CLAMP, S_UNSUPPORTEDRATE or
-// S_DATAQUEUEOVERFLOW, with which the response is usable; ItemResult.Failed tells
-// error codes from success codes. Conversely, ResultIDs on items or properties without
-// an <Errors> element (e.g. with ReturnErrorText false, as Browse and GetProperties send
-// unless it is set) produce no error, so check the response's ItemResults.
+// It is returned if and only if the response has at least one error code, either as the
+// ResultID of an item, property list or property or as the ID of an <Errors> element.
+// An error code is every ResultID whose local name does not start with "S_"
+// (case-sensitive, surrounding whitespace ignored). The error doesn't depend on
+// ReturnErrorText: with it false a server sends no <Errors>. One failed item among many is
+// enough: the others are still valid.
+// Success codes such as S_CLAMP, S_UNSUPPORTEDRATE or S_DATAQUEUEOVERFLOW, with
+// which the response is usable, are no error on their own; the response's ItemResults
+// lists them. If there is an error code as well, Errors and Items hold both kinds;
+// ItemResult.Failed tells them apart.
 type OpcResponseError struct {
-	Id   string   // ID of the first <Errors> element
-	Text []string // texts of all <Errors> elements, in order
-	Type string
+	// Id is the ID of the first <Errors> element with an error code or, if there is no
+	// such element, the ResultID of the first failed item.
+	Id   string
+	Text []string // texts of all <Errors> elements, in order; empty without <Errors>
+	Type string   // xsi:type of the first <Errors> element
 
 	// Errors holds every <Errors> element with its own ID and text.
 	Errors []OpcError
-	// Items holds every item of the response that carries a ResultID, each paired
-	// with its text - i.e. which items failed, and why.
+	// Items holds every item of the response that carries a ResultID, success codes
+	// included, each paired with its text; ItemResult.Failed tells which items failed.
 	Items []ItemResult
 }
 

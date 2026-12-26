@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -26,8 +27,16 @@ func checkHandleCount(itemCount int, clientItemHandles []string) error {
 
 // marshalPayload marshals body via encoding/xml and wraps the result in the SOAP
 // envelope for namespace. Using encoding/xml for the body (instead of hand-built
-// strings) guarantees that all element/attribute content is properly XML-escaped.
+// strings) guarantees that all element/attribute content is properly XML-escaped. Text that
+// XML can't carry is an error, see checkRequestText; namespace is checked on its own, as it
+// is also written as it is.
 func marshalPayload(namespace string, body interface{}) (string, error) {
+	if err := checkXMLText(namespace); err != nil {
+		return "", fmt.Errorf("gopcxmlda: namespace: %w", err)
+	}
+	if err := checkRequestText(reflect.ValueOf(body), ""); err != nil {
+		return "", err
+	}
 	bodyXML, err := xml.Marshal(body)
 	if err != nil {
 		return "", fmt.Errorf("gopcxmlda: failed to marshal request body: %w", err)
@@ -40,6 +49,32 @@ func marshalPayload(namespace string, body interface{}) (string, error) {
 	payload.WriteString(Footer)
 
 	return payload.String(), nil
+}
+
+// normalizeOptionKeys returns options with the XML whitespace around each key trimmed, and
+// without keys that are empty then. It is applied before any key is looked at, so that e.g.
+// " LocaleID" is the LocaleID option. Two keys that are equal after trimming are an error,
+// as they would name one attribute twice. The caller's map is never modified.
+func normalizeOptionKeys(options map[string]interface{}) (map[string]interface{}, error) {
+	keys := make([]string, 0, len(options))
+	for key := range options {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys) // for the same error every time
+	normalized := make(map[string]interface{}, len(options))
+	original := make(map[string]string, len(options))
+	for _, key := range keys {
+		name := strings.Trim(key, xmlWhitespace)
+		if name == "" {
+			continue
+		}
+		if other, ok := original[name]; ok {
+			return nil, fmt.Errorf("gopcxmlda: option keys %q and %q both name the attribute %q", other, key, name)
+		}
+		original[name] = key
+		normalized[name] = options[key]
+	}
+	return normalized, nil
 }
 
 // xmlOptions renders a <namespace:Options .../> element with an arbitrary, caller-
@@ -89,7 +124,7 @@ func mergeOptions(options map[string]interface{}, extra map[string]interface{}) 
 
 type xmlGetStatusRequest struct {
 	XMLName             xml.Name
-	LocaleID            string `xml:"LocaleID,attr"`
+	LocaleID            string `xml:"LocaleID,attr,omitempty"`
 	ClientRequestHandle string `xml:"ClientRequestHandle,attr"`
 }
 
@@ -160,9 +195,8 @@ func buildReadPayload(s *Server, ClientRequestHandle *string, ClientItemHandles 
 
 	// ClientRequestHandle/LocaleID are options of the Read request itself; merge them
 	// into a copy so the caller-supplied options map is never mutated as a side effect.
-	mergedOpts := mergeOptions(options, map[string]interface{}{
+	mergedOpts := mergeOptions(s.withLocaleID(options), map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
-		"LocaleID":            s.LocaleID,
 	})
 
 	body := xmlReadRequest{
@@ -179,7 +213,7 @@ func buildReadPayload(s *Server, ClientRequestHandle *string, ClientItemHandles 
 
 type xmlBrowseRequest struct {
 	XMLName             xml.Name
-	LocaleID            string `xml:"LocaleID,attr"`
+	LocaleID            string `xml:"LocaleID,attr,omitempty"`
 	ItemPath            string `xml:"ItemPath,attr"`
 	ClientRequestHandle string `xml:"ClientRequestHandle,attr"`
 	ItemName            string `xml:"ItemName,attr"`
@@ -245,6 +279,7 @@ type xmlWriteValue struct {
 	Namespace string
 	Type      string
 	Value     interface{}
+	at        string // names the value in errors
 }
 
 func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
@@ -259,7 +294,7 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 		for i := 0; i < rv.Len(); i++ {
 			elem := rv.Index(i).Interface()
 			if v.Type == "ArrayOfAnyType" {
-				if err := v.encodeAnyType(e, elem); err != nil {
+				if err := v.encodeAnyType(e, elem, fmt.Sprintf("%s, element %d", v.at, i)); err != nil {
 					return err
 				}
 				continue
@@ -278,18 +313,18 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 			if err := checkScalarKind(elemType, elem); err != nil {
 				return err
 			}
-			text, err := formatXsdScalar(elemType, elem)
+			text, err := writtenText(elemType, elem)
 			if err != nil {
-				return err
+				return fmt.Errorf("%s, element %d: %w", v.at, i, err)
 			}
 			if err := e.EncodeElement(xml.CharData(text), elemStart); err != nil {
 				return err
 			}
 		}
 	} else {
-		text, err := formatXsdScalar(v.Type, v.Value)
+		text, err := writtenText(v.Type, v.Value)
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", v.at, err)
 		}
 		if err := e.EncodeToken(xml.CharData(text)); err != nil {
 			return err
@@ -302,7 +337,7 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 // encodeAnyType renders an element of an ArrayOfAnyType: like a <Value> of its own, with an
 // xsi:type inferred from the element's Go type. A nested []interface{} - what decoding any
 // nested array produces - becomes a nested ArrayOfAnyType.
-func (v xmlWriteValue) encodeAnyType(e *xml.Encoder, elem interface{}) error {
+func (v xmlWriteValue) encodeAnyType(e *xml.Encoder, elem interface{}, at string) error {
 	elemType := "ArrayOfAnyType"
 	if _, ok := elem.([]interface{}); !ok {
 		var err error
@@ -315,7 +350,18 @@ func (v xmlWriteValue) encodeAnyType(e *xml.Encoder, elem interface{}) error {
 		Namespace: v.Namespace,
 		Type:      elemType,
 		Value:     elem,
+		at:        at,
 	})
+}
+
+// writtenText is formatXsdScalar for a value that is about to be written: text that XML
+// can't carry is an error.
+func writtenText(typ string, value interface{}) (string, error) {
+	text, err := formatXsdScalar(typ, value)
+	if err != nil {
+		return "", err
+	}
+	return text, checkXMLText(text)
 }
 
 // writeTypeQName returns the xsi:type of a written value. Only the ArrayOf* types are
@@ -340,7 +386,7 @@ var integerTypes = map[string]bool{
 // missing.
 var decimalLiteral = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$`)
 
-// xmlWhitespace are the characters XML Schema collapses around a decimal.
+// xmlWhitespace are the characters XML Schema collapses around a decimal or a QName.
 const xmlWhitespace = " \t\r\n"
 
 // formatXsdScalar renders a single value in the lexical form of the XML Schema type typ.
@@ -385,10 +431,13 @@ func isWhole(f float64) bool {
 	return !math.IsInf(f, 0) && f == math.Trunc(f)
 }
 
-// formatXsdFloat renders f with the fewest digits that read back as the same value.
+// formatXsdFloat renders f with the fewest digits that read back as the same value, see
+// below for integer types.
 // xsd:decimal is a fixed-point type: unlike xsd:float and xsd:double, it has neither
 // an exponent nor INF and NaN, which are therefore an error. A whole number forced to an
-// integer type is written without an exponent too.
+// integer type is the exception to the shortest form: an integer type carries an integer,
+// so all digits of the exact value are written, e.g. 2147483520 for that float32, not
+// 2147483500, which only reads back as the same float32.
 func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
 	if typ == "decimal" {
 		if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -404,7 +453,8 @@ func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
 	case math.IsInf(f, -1):
 		return "-INF", nil
 	case integerTypes[typ] && isWhole(f):
-		return strconv.FormatFloat(f, 'f', -1, bitSize), nil
+		// Precision 0 is exact for a whole number; a float32 converts to f without loss.
+		return strconv.FormatFloat(f, 'f', 0, 64), nil
 	default:
 		return strconv.FormatFloat(f, 'g', -1, bitSize), nil
 	}
@@ -454,15 +504,15 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 				Namespace: namespace,
 				Type:      item.Value.Type,
 				Value:     item.Value.Value,
+				at:        fmt.Sprintf("value of item %d (%q)", i, item.ItemName),
 			},
 		}
 	}
 
 	// ClientRequestHandle/LocaleID are options of the Write request itself; merge them
 	// into a copy so the caller-supplied options map is never mutated as a side effect.
-	mergedOpts := mergeOptions(options, map[string]interface{}{
+	mergedOpts := mergeOptions(s.withLocaleID(options), map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
-		"LocaleID":            s.LocaleID,
 	})
 
 	body := xmlWriteRequest{
@@ -587,7 +637,7 @@ type xmlServerSubHandles struct {
 
 type xmlSubscriptionPolledRefreshRequest struct {
 	XMLName          xml.Name
-	HoldTime         string `xml:"HoldTime,attr"`
+	HoldTime         string `xml:"HoldTime,attr,omitempty"`
 	ReturnAllItems   bool   `xml:"ReturnAllItems,attr"`
 	WaitTime         int    `xml:"WaitTime,attr"`
 	Options          *xmlOptions
@@ -621,12 +671,17 @@ func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace str
 
 // calcHoldTime returns the HoldTime of a SubscriptionPolledRefresh: subscriptionPingRate
 // milliseconds after the server time, or after the client time if UseClientTime is set.
-// It keeps fractional seconds, as the server waits for this absolute time.
+// It keeps fractional seconds, as the server waits for this absolute time. Without
+// UseClientTime and with a zero server time there is nothing to compute it from: the
+// result is empty, and the request carries no HoldTime.
 func calcHoldTime(subscriptionPingRate uint, ServerTime TServerTime) (string, error) {
 	if ServerTime.UseClientTime {
 		now := time.Now()
 		next := now.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
 		return next.Format(time.RFC3339Nano), nil
+	}
+	if ServerTime.ServerTime.IsZero() {
+		return "", nil
 	}
 	next := ServerTime.ServerTime.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
 	return next.Format(time.RFC3339Nano), nil
@@ -653,7 +708,7 @@ type xmlPropertyName struct {
 
 type xmlGetPropertiesRequest struct {
 	XMLName              xml.Name
-	LocaleID             string `xml:"LocaleID,attr"`
+	LocaleID             string `xml:"LocaleID,attr,omitempty"`
 	ClientRequestHandle  string `xml:"ClientRequestHandle,attr"`
 	ReturnAllProperties  bool   `xml:"ReturnAllProperties,attr"`
 	ReturnPropertyValues bool   `xml:"ReturnPropertyValues,attr"`

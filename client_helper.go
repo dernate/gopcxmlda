@@ -173,6 +173,50 @@ func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]
 	return respbody, errReturn
 }
 
+// checkBody looks at which elements the SOAP Body of response holds. It reports whether
+// one of them is a Fault, and returns an error if there is neither a Fault nor the
+// response element of action: an operation yields one of the two (specification p. 21,
+// section 2.6), so anything else, e.g. the HTML page of a proxy, is no answer to the
+// request. Decoding alone doesn't notice, because it ignores elements it doesn't know.
+// Only local names are compared, so that servers with sloppy namespaces keep working.
+func checkBody(response []byte, action string) (isFault bool, err error) {
+	var document struct {
+		XMLName xml.Name
+		Bodies  []struct {
+			Elements []struct {
+				XMLName xml.Name
+			} `xml:",any"`
+		} `xml:"Body"`
+	}
+	if err := xml.Unmarshal(response, &document); err != nil {
+		return false, err
+	}
+
+	want := action + "Response"
+	found := "an empty SOAP Body"
+	if len(document.Bodies) == 0 {
+		found = fmt.Sprintf("a <%s> document without a SOAP Body", document.XMLName.Local)
+	}
+	hasResponse := false
+	for _, body := range document.Bodies {
+		for i, element := range body.Elements {
+			switch element.XMLName.Local {
+			case "Fault":
+				return true, nil
+			case want:
+				hasResponse = true
+			}
+			if i == 0 {
+				found = fmt.Sprintf("<%s> in the SOAP Body", element.XMLName.Local)
+			}
+		}
+	}
+	if !hasResponse {
+		return false, fmt.Errorf("gopcxmlda: the response to %s has neither a <%s> nor a SOAP fault, but %s", action, want, found)
+	}
+	return false, nil
+}
+
 // doRequest sends payload for action, unmarshals the response into a value of type T,
 // and aggregates SOAP faults and OPC-XML-DA errors into the returned error. It captures
 // the request/response/error-handling flow shared by every public Server method.
@@ -209,14 +253,24 @@ func doRequest[T soapResponse](ctx context.Context, s *Server, payload string, a
 		return zero, errReturn
 	}
 
-	if f := result.fault(); f.FaultCode != "" {
+	isFault, err := checkBody(response, action)
+	if err != nil {
+		// Fail-fast as above: the document doesn't answer the request.
+		errReturn = errors.Join(errReturn, err)
+		logError(errReturn, action)
+		return zero, errReturn
+	}
+
+	if isFault {
+		f := result.fault()
 		errReturn = errors.Join(errReturn, &SoapFaultError{FaultCode: f.FaultCode, FaultString: f.FaultString, Detail: f.Detail})
 	}
-	if e := result.responseErrors(); e.hasID() {
+	e, items := result.responseErrors(), result.itemResults()
+	if code := firstErrorCode(e, items); code != "" {
 		errReturn = errors.Join(errReturn, &OpcResponseError{
-			Id: e.Id, Text: e.Text, Type: e.Type,
+			Id: code, Text: e.Text, Type: e.Type,
 			Errors: e.Entries,
-			Items:  result.itemResults(),
+			Items:  items,
 		})
 	}
 

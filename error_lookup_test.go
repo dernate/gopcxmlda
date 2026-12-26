@@ -8,8 +8,8 @@ import (
 )
 
 // TestItemTextLookupRules pins down which <Errors> text an item is paired with: the
-// first entry with the same local name, whatever the prefixes and even if that entry has
-// no text. ItemResults and TextFor agree on it.
+// first entry with the same local name, whatever the prefixes and the whitespace around
+// the IDs, and even if that entry has no text. ItemResults and TextFor agree on it.
 func TestItemTextLookupRules(t *testing.T) {
 	errs := OpcErrors{Entries: []OpcError{
 		{ID: "E_FAIL", Text: "first"},
@@ -36,7 +36,7 @@ func TestItemTextLookupRules(t *testing.T) {
 		{"E_SILENT", "", true},
 		{"ns1:", "no ID", true}, // an empty local name matches an entry without ID
 		{"x:b:E_FAIL", "two colons", true},
-		{" E_FAIL", "leading space", true},
+		{" E_FAIL", "first", true}, // whitespace around a ResultID is not part of it
 		{"e_fail", "", false},
 		{"E_UNKNOWN", "", false},
 	} {
