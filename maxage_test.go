@@ -222,6 +222,9 @@ func TestParseMaxAgeOptionAcceptedTypes(t *testing.T) {
 		{"upper bound as float64", float64(math.MaxInt32), MaxAgeMillis(math.MaxInt32)},
 		{"upper bound as string", "2147483647", MaxAgeMillis(math.MaxInt32)},
 		{"duration with a fraction of a millisecond", 1500 * time.Microsecond, MaxAgeMillis(1)},
+		{"duration of less than a millisecond", time.Nanosecond, MaxAgeMillis(0)},
+		{"duration zero", time.Duration(0), MaxAgeMillis(0)},
+		{"upper bound as duration", math.MaxInt32 * time.Millisecond, MaxAgeMillis(math.MaxInt32)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +251,9 @@ func TestParseMaxAgeOptionRejectedValues(t *testing.T) {
 	}{
 		{"negative int", -1},
 		{"negative duration", -time.Second},
+		{"negative duration of less than a millisecond", -500 * time.Microsecond},
+		{"smallest negative duration", -time.Nanosecond},
+		{"duration above xs:int by less than a millisecond", math.MaxInt32*time.Millisecond + 1},
 		{"above xs:int", int64(math.MaxInt32) + 1},
 		{"uint above xs:int", uint64(math.MaxInt32) + 1},
 		{"negative int8", int8(-1)},
