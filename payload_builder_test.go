@@ -733,6 +733,48 @@ func TestTimeOptionIsSentAsUTCDateTime(t *testing.T) {
 	}
 }
 
+// TestTimePointerOptionIsSentLikeTheTime pins down that a *time.Time is written like the
+// time.Time it points to (p. 34, section 3.1.6: RequestDeadline is an s:dateTime), by every
+// method with options, and is not modified.
+func TestTimePointerOptionIsSentLikeTheTime(t *testing.T) {
+	items := []TItem{{ItemName: "Item1", Value: TValue{Value: 1}}}
+	for name, build := range map[string]func(options map[string]interface{}) (string, error){
+		"Read": func(options map[string]interface{}) (string, error) {
+			return buildReadPayload(testServer(), new(string), &[]string{"h0"}, "ns1", items, options)
+		},
+		"Write": func(options map[string]interface{}) (string, error) {
+			return buildWritePayload(testServer(), "ns1", items, new(string), &[]string{"h0"}, options)
+		},
+		"Subscribe": func(options map[string]interface{}) (string, error) {
+			return buildSubscribePayload("ns1", items, new(string), &[]string{"h0"}, false, 0, options)
+		},
+		"SubscriptionPolledRefresh": func(options map[string]interface{}) (string, error) {
+			return buildSubscriptionPolledRefreshPayload("sub1", "ns1", new(string), 0, options, TServerTime{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := time.Date(2030, 1, 2, 3, 4, 5, 250_000_000, time.FixedZone("X", 3600))
+			deadline := original
+			payload, err := build(map[string]interface{}{"RequestDeadline": &deadline})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := requestOptions(t, []byte(payload))["RequestDeadline"], "2030-01-02T02:04:05.25Z"; got != want {
+				t.Errorf("expected RequestDeadline %q, got %q", want, got)
+			}
+			if deadline != original {
+				t.Errorf("the caller's time was changed to %v", deadline)
+			}
+
+			deadline = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+			_, err = build(map[string]interface{}{"RequestDeadline": &deadline})
+			if err == nil || !strings.Contains(err.Error(), "RequestDeadline") || !strings.Contains(err.Error(), "year") {
+				t.Errorf("year 10000: expected an error naming the option and the year, got %v", err)
+			}
+		})
+	}
+}
+
 // TestSubscribeRangeErrorsNameTheirSource pins down that a value outside its range is
 // reported with the item or parameter it came from.
 func TestSubscribeRangeErrorsNameTheirSource(t *testing.T) {

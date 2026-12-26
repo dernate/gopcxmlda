@@ -234,7 +234,7 @@ takes precedence; an empty string there is sent as it is and asks for the invari
 `Subscribe` and `SubscriptionPolledRefresh` take an options map, so `GetStatus`, `Browse`
 and `GetProperties` can't ask for the invariant locale.
 
-A `RequestDeadline` may be passed as a `time.Time`; it is sent as an
+A `RequestDeadline` may be passed as a `time.Time` or a `*time.Time`; it is sent as an
 `xsd:dateTime` in UTC. A year outside 0 to 9999 is an error, and nothing is sent.
 
 With `"ReturnDiagnosticInfo": true` the server is asked for verbose, server-specific

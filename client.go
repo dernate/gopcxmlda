@@ -185,8 +185,8 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
 // "ReturnAllItems", "ReturnValuesOnReply", "ItemPath" or "ReqType", does not set the
-// request attribute of that name. A RequestDeadline may be passed as a time.Time; it is
-// sent as an xsd:dateTime in UTC. A year outside 0 to 9999 is an error.
+// request attribute of that name. A RequestDeadline may be passed as a time.Time or a
+// *time.Time; it is sent as an xsd:dateTime in UTC. A year outside 0 to 9999 is an error.
 //
 // This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
 // The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. A
