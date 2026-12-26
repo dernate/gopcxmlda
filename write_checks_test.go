@@ -84,6 +84,7 @@ func TestTimeXMLSchemaCannotExpressIsAnError(t *testing.T) {
 		"+14:01":                       {at(2026, zoneOf(14, 1, 0)), false, false, "14:00"},
 		"-14:01":                       {at(2026, zoneOf(-14, -1, 0)), false, false, "14:00"},
 		"+14:00:01":                    {at(2026, zoneOf(14, 0, 1)), false, false, "14:00"},
+		"-14:00:01":                    {at(2026, zoneOf(-14, 0, -1)), false, false, "14:00"},
 		"+99:00":                       {at(2026, zoneOf(99, 0, 0)), false, false, "14:00"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -431,6 +432,67 @@ func TestErrorForANumberInAnotherTextForm(t *testing.T) {
 			if strings.Contains(err.Error(), misleading) {
 				t.Errorf("%T(%v): unexpected %q in the error: %v", tc.value.Value, tc.value.Value, misleading, err)
 			}
+		}
+	}
+}
+
+// TestYearIsCheckedBeyond32Bits checks a year that is 1904 when it is cut to the 32 bits an int
+// has on some platforms: Time.Year returns an int, so only there it would pass as valid.
+func TestYearIsCheckedBeyond32Bits(t *testing.T) {
+	const secondsIn400Years = 146097 * 24 * 60 * 60
+	year4294969200 := time.Unix(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC).Unix()+10737418*secondsIn400Years, 0).UTC()
+	if year := int32(year4294969200.Year()); year != 1904 {
+		t.Fatalf("expected the year to be 1904 in 32 bits, got %d", year)
+	}
+	for _, typ := range []string{"dateTime", "date"} {
+		if text, err := formatXsdTime(typ, year4294969200); err == nil {
+			t.Errorf("%s: expected an error, got %s", typ, text)
+		}
+	}
+}
+
+// TestHoldTimeIgnoresTheServerTimeWithUseClientTime pins down that the client's clock counts
+// even if a ServerTime is set, as documented at TServerTime.
+func TestHoldTimeIgnoresTheServerTimeWithUseClientTime(t *testing.T) {
+	before := time.Now().Round(0)
+	got, err := calcHoldTime(1000, TServerTime{UseClientTime: true, ServerTime: time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)})
+	after := time.Now().Round(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdTime, err := time.Parse(time.RFC3339Nano, got)
+	if err != nil || holdTime.Before(before.Add(time.Second)) || holdTime.After(after.Add(time.Second)) {
+		t.Errorf("expected a HoldTime one second after %v, got %s, %v", before, got, err)
+	}
+}
+
+// TestValuesThatAreNoNumbersAreSentAsIntegersUnchecked pins down that a value of another kind
+// declared as an integer type is sent in its text form: Write doesn't check that the Go type
+// matches the declared one, see the README.
+func TestValuesThatAreNoNumbersAreSentAsIntegersUnchecked(t *testing.T) {
+	r := newWriteRecorder(t)
+	for typ := range integerTypes {
+		r.checkSent(t, TValue{Type: typ, Value: true}, "true")
+		r.checkSent(t, TValue{Type: typ, Value: time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC)}, "2026-09-25T15:38:06Z")
+		r.checkSent(t, TValue{Type: typ, Value: 90 * time.Second}, "1m30s")
+	}
+	r.checkSent(t, TValue{Type: "ArrayOfInt", Value: []bool{false, true}}, "true")
+}
+
+// TestSliceOfANamedByteTypeIsNoByteSlice pins down that only the elements' own type byte makes
+// a slice base64Binary: like every other slice of a named type, one of a named byte type has no
+// type that could be inferred.
+func TestSliceOfANamedByteTypeIsNoByteSlice(t *testing.T) {
+	discardLog(t)
+	type namedByte byte
+	r := newWriteRecorder(t)
+	for _, value := range []TValue{
+		{Value: []namedByte{1, 2}},
+		{Value: []namedByte{}},
+		{Type: "ArrayOfAnyType", Value: []interface{}{[]namedByte{1, 2}}},
+	} {
+		if err := r.send(t, value); err == nil || !strings.Contains(err.Error(), "unknown type") {
+			t.Errorf("%T as %q: expected an error for an unknown type, got %v", value.Value, value.Type, err)
 		}
 	}
 }
