@@ -91,7 +91,8 @@ func quoteSOAPAction(actionURI string) string {
 }
 
 // redirectError returns the error for a response that is a redirect, or nil if resp is
-// something else. Its Location is server-controlled text and therefore quoted.
+// something else. Its Location is server-controlled text and therefore quoted and, like
+// the status, shortened.
 func redirectError(resp *http.Response) error {
 	switch resp.StatusCode {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
@@ -99,11 +100,11 @@ func redirectError(resp *http.Response) error {
 	default:
 		return nil
 	}
-	location := resp.Header.Get("Location")
+	status, location := shorten(resp.Status), shorten(resp.Header.Get("Location"))
 	if location == "" {
-		return fmt.Errorf("unexpected response status: %s: the server answered with a redirect without a Location; redirects are not followed", resp.Status)
+		return fmt.Errorf("unexpected response status: %s: the server answered with a redirect without a Location; redirects are not followed", status)
 	}
-	return fmt.Errorf("unexpected response status: %s: the server answered with a redirect to %q, which was not followed; set Server.Url to that address if it is the right one", resp.Status, location)
+	return fmt.Errorf("unexpected response status: %s: the server answered with a redirect to %q, which was not followed; set Server.Url to that address if it is the right one", status, location)
 }
 
 // send sends a payload to the server and returns the byte response and an error if any.
@@ -157,7 +158,8 @@ func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			err = fmt.Errorf("gopcxmlda: the response is larger than the limit of %d bytes (Server.MaxResponseBytes)", limit)
+			// %.0w wraps the error without its text, which speaks of a request body.
+			err = fmt.Errorf("gopcxmlda: the response is larger than the limit of %d bytes (Server.MaxResponseBytes)%.0w", limit, err)
 		}
 		return nil, errors.Join(errReturn, err)
 	}
