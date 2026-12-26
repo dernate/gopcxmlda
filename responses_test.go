@@ -436,6 +436,27 @@ func TestNilValuesKeepTheRestOfTheResponse(t *testing.T) {
 		assertResultID(t, "write-only item", items[1].Error, "E_WRITEONLY")
 	})
 
+	t.Run("Write of a write-only item", func(t *testing.T) {
+		s := bodyServer(t, `<WriteResponse`+xsi+`><RItemList>`+
+			`<Items ItemName="Plant/Power"><Value xsi:type="xsd:int">74</Value></Items>`+
+			`<Items ItemName="Plant/Command" ResultID="E_WRITEONLY"><Value xsi:nil="true"/></Items>`+
+			`</RItemList></WriteResponse>`)
+		crh, cih := "", []string(nil)
+		w, err := s.Write(ctx, []TItem{{ItemName: "Plant/Power", Value: TValue{Value: 74}},
+			{ItemName: "Plant/Command", Value: TValue{Value: 1}}}, &crh, &cih, "", nil)
+		var opcErr *OpcResponseError
+		if !errors.As(err, &opcErr) || opcErr.Id != "E_WRITEONLY" {
+			t.Fatalf("expected an *OpcResponseError for E_WRITEONLY, got: %v", err)
+		}
+		items := w.Response.ItemList.Items
+		if len(items) != 2 {
+			t.Fatalf("expected 2 items, got %+v", items)
+		}
+		assertValue(t, "readable item", items[0].Value, "int", 74)
+		assertValue(t, "write-only item", items[1].Value, "", nil)
+		assertResultID(t, "write-only item", items[1].Error, "E_WRITEONLY")
+	})
+
 	t.Run("Subscribe to an item without a value yet", func(t *testing.T) {
 		s := bodyServer(t, `<SubscribeResponse`+xsi+` ServerSubHandle="sub1"><RItemList>`+
 			`<Items><ItemValue ItemName="Plant/Power"><Value xsi:nil="true"/></ItemValue></Items>`+

@@ -321,7 +321,10 @@ fmt.Println(writeResponse.ItemResults())
 Of each item, `Write` sends `ItemPath`, `ItemName` and `Value`, together with its client
 item handle; set `ItemPath` as well if the server addresses items by path and name.
 `Quality`, `Timestamp` and `ValueTypeQualifier` set in a `TItem` are not sent.
-`ReturnValuesOnReply` is always sent as true.
+`ReturnValuesOnReply` is always sent as true. For a write-only item the specification says
+that the server returns `E_WRITEONLY` and a null value (section 3.4.1), so `Write` returns an
+`*OpcResponseError` naming that item although its value may have been written. The code is
+about returning the value: don't repeat the write because of it alone.
 
 `Value.Value` must not be `nil`, even if `Value.Type` is set: `Write` then returns an
 error without contacting the server. Keep this in mind when writing back values from a
@@ -532,8 +535,8 @@ true in `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh`.
 
 `Browse`, `GetProperties`, `Read` and `SubscriptionPolledRefresh` routinely return this
 error next to a usable response, e.g. for an item that lacks an optional property
-(`E_INVALIDPID`) or for a write-only item (`E_WRITEONLY`). Use `errors.As` to tell it from
-a failed call.
+(`E_INVALIDPID`) or for a write-only item (`E_WRITEONLY`). `Write` does so for a write-only
+item too, see [Write](#write). Use `errors.As` to tell it from a failed call.
 
 Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or `S_DATAQUEUEOVERFLOW`, with which
 the response is usable, produce no error: look for them in `ItemResults()`. If the response

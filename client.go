@@ -315,7 +315,10 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // - namespace (string): The namespace to use for the request.
 // - options (map[string]interface{}): The options to use for the request, see Read.
 //
-// ReturnValuesOnReply is always sent as true.
+// ReturnValuesOnReply is always sent as true. For a write-only item the specification says
+// that the server returns E_WRITEONLY and a null value (section 3.4.1), so Write returns an
+// *OpcResponseError naming that item although its value may have been written. The code is
+// about returning the value: don't repeat the write because of it alone.
 //
 // A number that doesn't fit its type, inferred or set, single value or array element, is an
 // error, and nothing is sent. What is checked depends on the type:
