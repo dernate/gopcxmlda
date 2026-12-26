@@ -162,3 +162,76 @@ func TestSubscriptionCancelReturnsTrueOnSuccess(t *testing.T) {
 		t.Fatal("expected SubscriptionCancel to report success")
 	}
 }
+
+// TestSoapFaultCodeAndStringAreTrimmed replays the fault example of the specification
+// (p. 21, section 2.6, with the missing quotes added), whose faultcode and faultstring
+// stand on lines of their own. The surrounding whitespace is not part of either.
+func TestSoapFaultCodeAndStringAreTrimmed(t *testing.T) {
+	const example = `<soap:Envelope
+  xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+>
+  <soap:Body>
+    <soap:Fault>
+      <faultcode xmlns:q0="http://opcfoundation.org/webservices/XMLDA/1.0/">
+        q0:E_SERVERSTATE
+      </faultcode>
+      <faultstring>
+        The operation could not complete due to an abnormal server state.
+      </faultstring>
+      <detail />
+    </soap:Fault>
+  </soap:Body>
+</soap:Envelope>`
+	const code, text = "q0:E_SERVERSTATE", "The operation could not complete due to an abnormal server state."
+
+	for _, status := range []int{http.StatusOK, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", DefaultContentType)
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(example))
+			})
+			defer ts.Close()
+
+			crh := ""
+			response, err := s.GetStatus(context.Background(), &crh, "")
+			var faultErr *SoapFaultError
+			if !errors.As(err, &faultErr) {
+				t.Fatalf("expected errors.As to find a *SoapFaultError in: %v", err)
+			}
+			if faultErr.FaultCode != code || faultErr.FaultString != text {
+				t.Errorf("unexpected fault error contents: %q, %q", faultErr.FaultCode, faultErr.FaultString)
+			}
+			if response.Fault.FaultCode != code || response.Fault.FaultString != text {
+				t.Errorf("unexpected fault in the response: %q, %q", response.Fault.FaultCode, response.Fault.FaultString)
+			}
+			if !SameResultID(faultErr.FaultCode, "E_SERVERSTATE") {
+				t.Errorf("expected %q to match E_SERVERSTATE", faultErr.FaultCode)
+			}
+		})
+	}
+}
+
+// TestWhitespaceOnlyFaultCodeIsAFault pins down that a fault whose faultcode is nothing
+// but whitespace is still reported: a failed operation must not look like a success
+// (p. 21, section 2.6).
+func TestWhitespaceOnlyFaultCodeIsAFault(t *testing.T) {
+	const code = "\n  "
+	s := bodyServer(t, "<SOAP-ENV:Fault><faultcode>"+code+"</faultcode><faultstring> server failed </faultstring></SOAP-ENV:Fault>")
+	crh := ""
+	_, err := s.GetStatus(context.Background(), &crh, "")
+	var faultErr *SoapFaultError
+	if !errors.As(err, &faultErr) {
+		t.Fatalf("GetStatus: expected a *SoapFaultError, got: %v", err)
+	}
+	if faultErr.FaultCode != code || faultErr.FaultString != "server failed" {
+		t.Errorf("unexpected fault error contents: %q, %q", faultErr.FaultCode, faultErr.FaultString)
+	}
+
+	ok, err := s.SubscriptionCancel(context.Background(), "handle-1", "", &crh)
+	if ok || !errors.As(err, &faultErr) {
+		t.Fatalf("SubscriptionCancel: expected false and a *SoapFaultError, got %t and %v", ok, err)
+	}
+}

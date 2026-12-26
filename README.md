@@ -10,6 +10,8 @@ Supported OPC-XML-DA Methods:
 - [x] Read
 - [x] Write
 - [x] Subscribe
+- [x] SubscriptionPolledRefresh
+- [x] SubscriptionCancel
 - [x] GetProperties
 
 
@@ -20,7 +22,11 @@ Basic usage is as follows:
 
 ```go
 package main
+
 import (
+    "context"
+    "fmt"
+    "log"
     "net/url"
     "time"
 
@@ -28,14 +34,26 @@ import (
 )
 
 func main() {
-	_url, _ := url.Parse("http://your.opc-xml-da.server")
-	s := gopcxmlda.Server{
-		Url:      _url,
-		LocaleID: "en-US",
-		Timeout:  10 * time.Second,
-	}
+    _url, err := url.Parse("http://your.opc-xml-da.server")
+    if err != nil {
+        log.Fatal(err)
+    }
+    s := gopcxmlda.Server{
+        Url:      _url,
+        LocaleID: "en-US",
+        Timeout:  10 * time.Second,
+    }
+
+    var clientRequestHandle string // filled in if empty
+    status, err := s.GetStatus(context.Background(), &clientRequestHandle, "ns1")
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println(status.Response.Result.ServerState)
 }
 ```
+
+The snippets below use the `s` of this example.
 
 ### HTTP Content-Type
 OPC XML-DA 1.0 is built on SOAP 1.1, so every request is sent with
@@ -45,12 +63,7 @@ operation's quoted `SOAPAction` header, as defined in the specification's WSDL.
 If a server insists on a different media type, override it per server:
 
 ```go
-s := gopcxmlda.Server{
-    Url:         _url,
-    LocaleID:    "en-US",
-    Timeout:     10 * time.Second,
-    ContentType: "application/soap+xml", // the value sent by versions before v1.3.0
-}
+s.ContentType = "application/soap+xml" // the value sent by versions before v1.3.0
 ```
 
 ### Redirects
@@ -62,14 +75,10 @@ on 307 and 308 it sends the whole request to the new address, on 301, 302 and 30
 `CheckRedirect` to prevent that:
 
 ```go
-s := gopcxmlda.Server{
-    Url:      _url,
-    LocaleID: "en-US",
-    Client: &http.Client{
-        Timeout: 10 * time.Second,
-        CheckRedirect: func(*http.Request, []*http.Request) error {
-            return http.ErrUseLastResponse
-        },
+s.Client = &http.Client{
+    Timeout: 10 * time.Second,
+    CheckRedirect: func(*http.Request, []*http.Request) error {
+        return http.ErrUseLastResponse
     },
 }
 ```
@@ -97,20 +106,41 @@ has to stay within a memory budget, set `MaxResponseBytes` to about a hundredth 
 
 ### GetStatus
 ```go
-var ClientRequestHandle string
-status, err := s.GetStatus(context.Background(), ClientRequestHandle, "ns1")
+var clientRequestHandle string
+status, err := s.GetStatus(context.Background(), &clientRequestHandle, "ns1")
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(status.Response.Status.ProductVersion)
 ```
 
 ### Browse
+One call returns one level. The starting element is given by its `ItemPath` (the second
+argument) and its `ItemName` (`TBrowseOptions.ItemName`); leave both empty for the top
+level. To browse below a returned element, pass its `ItemPath` and `ItemName` on unchanged.
+
 ```go
-options := TBrowseOptions{}
-var ClientRequestHandle string
-browseResponse, err := s.Browse(context.Background(), "my/OPC/path", ClientRequestHandle, "ns1", options)
+options := gopcxmlda.TBrowseOptions{ItemName: "my/OPC/branch"} // itemPath stays empty
+var clientRequestHandle string
+for {
+    browseResponse, err := s.Browse(context.Background(), "", &clientRequestHandle, "ns1", options)
+    if err != nil {
+        log.Fatal(err)
+    }
+    for _, element := range browseResponse.Response.Elements {
+        fmt.Println(element.Name, element.ItemPath, element.ItemName)
+    }
+    // A truncated result is continued with the same arguments.
+    options.ContinuationPoint = browseResponse.Response.ContinuationPoint
+    if options.ContinuationPoint == "" {
+        break
+    }
+}
 ```
 
 ### Read
 ```go
-items := []TItem{
+items := []gopcxmlda.TItem{
     {
         ItemName: "my/OPC/path",
     },
@@ -118,14 +148,38 @@ items := []TItem{
         ItemName: "my/OPC/path2",
     },
 }
-options := map[string]string{
+options := map[string]interface{}{
     "ReturnItemTime": true,
-	"ReturnItemPath": true,
+    "ReturnItemPath": true,
 }
-var ClientRequestHandle string
-var ClientItemHandles []string
-readResponse, err := s.Read(context.Background(), items, ClientRequestHandle, ClientItemHandles, "ns1", options)
+var clientRequestHandle string
+var clientItemHandles []string
+readResponse, err := s.Read(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", options)
+if err != nil {
+    log.Fatal(err)
+}
+for _, item := range readResponse.Response.ItemList.Items {
+    fmt.Println(item.ClientItemHandle, item.Value.Value)
+}
 ```
+
+An item's `Value.Value` is `nil` if the server returned no value for it or a null value
+(`xsi:nil="true"`), e.g. for a write-only item. Check for `nil` before using a type
+assertion that panics. The same applies to the values returned by `Subscribe`,
+`SubscriptionPolledRefresh`, `Browse` and `GetProperties`.
+
+#### Request options
+The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
+verbatim, without validation, as attributes of the request's `<Options>` element (except
+`Read`'s `"MaxAge"`, see below). The attributes the specification defines there are
+`ReturnErrorText`, `ReturnDiagnosticInfo`, `ReturnItemTime`, `ReturnItemPath`,
+`ReturnItemName`, `RequestDeadline`, `ClientRequestHandle` and `LocaleID`; names are
+case-sensitive. Other keys, e.g. `WaitTime` or `ReturnValuesOnReply`, do not set the
+request attribute of that name. The `ClientRequestHandle` argument replaces a key of that
+name, and `Read` and `Write` also replace a `"LocaleID"` key with `Server.LocaleID`.
+
+A `RequestDeadline` may be passed as a `time.Time`; it is sent as an
+`xsd:dateTime` in UTC.
 
 #### Data freshness (MaxAge)
 A server may answer a `Read` from its cache. `MaxAge` is the mechanism the specification
@@ -136,7 +190,7 @@ Set it per item, or for the whole item list via the `"MaxAge"` option key. An it
 value overrides the list-level one:
 
 ```go
-items := []TItem{
+items := []gopcxmlda.TItem{
     {
         ItemName: "my/OPC/path",
         MaxAge:   gopcxmlda.MaxAgeDevice(), // never accept a cached value
@@ -153,6 +207,13 @@ options := map[string]interface{}{
     "ReturnItemTime": true,
     "MaxAge":         1000,
 }
+var clientRequestHandle string
+var clientItemHandles []string
+readResponse, err := s.Read(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", options)
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(readResponse.ItemResults())
 ```
 
 Omitting `MaxAge` at both levels means the same as `0` per the specification, but leaves
@@ -160,57 +221,173 @@ it to the server to actually implement that default.
 
 ### Write
 ```go
-items := []TItem{
+items := []gopcxmlda.TItem{
     {
         ItemName: "my/OPC/path",
-        Value: TValue{
+        Value: gopcxmlda.TValue{
             Value: 123,
         },
     },
 }
-options := map[string]string{}
-var ClientRequestHandle string
-var ClientItemHandles []string
-writeResponse, err := s.Write(context.Background(), items, ClientRequestHandle, ClientItemHandles, "ns1", options)
+var clientRequestHandle string
+var clientItemHandles []string
+writeResponse, err := s.Write(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", nil)
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(writeResponse.ItemResults())
 ```
 
-If the server addresses items by path and name, set `ItemPath` as well; like `Read`,
-`Write` sends it along with `ItemName`.
+Of each item, `Write` sends `ItemPath`, `ItemName` and `Value`, together with its client
+item handle; set `ItemPath` as well if the server addresses items by path and name.
+`Quality`, `Timestamp` and `ValueTypeQualifier` set in a `TItem` are not sent.
+`ReturnValuesOnReply` is always sent as true.
+
+`Value.Value` must not be `nil`, even if `Value.Type` is set: `Write` then returns an
+error without contacting the server. Keep this in mind when writing back values from a
+`Read`, which are `nil` for null values.
+
+Without a `Value.Type`, `Write` infers the type from the Go type of `Value.Value` (e.g.
+`int` for an `int`, `ArrayOfDouble` for a `[]float64`). Set `Value.Type` to force another
+one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array of
+`decimal` elements. A value returned by `Read` is written back in its own type if its
+`Type` is kept, except for the elements of an `ArrayOfAnyType`: only their Go values are
+kept, so a `byte` element is written as `short`, `unsignedByte` as `unsignedShort`,
+`unsignedInt` as `unsignedLong`, `decimal` as `double`, `date` and `time` as `dateTime`,
+`duration` and `QName` as `string`, and a nested array as a nested `ArrayOfAnyType`; a
+null element makes `Write` return an error. Infinities and NaN can be written as `float`
+or `double`, but are an error for `decimal`, which has no such values. A `float32` or
+`float64` is sent as `decimal` in fixed-point notation; any other value has to come out as
+a plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named
+float type holding 1e6 is an error too. A string may omit the digits before
+or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given. A `time.Time` is sent as
+`dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
+with its zone.
+
+`Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
+without contacting the server if the value can't be sent as that type at all: a pointer,
+map, struct, channel or function (unless it is a `time.Time` or has its own text form, like
+a `*big.Int`), a slice for a type other than `ArrayOf...` (except a `[]byte` for
+`base64Binary`), or a single value for an `ArrayOf...` type. Own text forms count for single
+values only: array elements must be of the basic Go types or `time.Time`, not named types (a
+`[]*big.Int` as `ArrayOfDecimal` fails with "unknown type"; in an `ArrayOfAnyType` an element
+may also be a slice), and a slice type with a `String` method, such as `net.IP`, counts as a
+slice, so it is rejected for a scalar type.
+
+To write values of different types as one array, set `Type: "ArrayOfAnyType"` with a
+`[]interface{}`. Each element is sent in the type inferred from its Go type; an element
+may be a slice itself, a nested `[]interface{}` is sent as a nested `ArrayOfAnyType`.
 
 ### Subscribe
 ```go
-items := []TItem{
+items := []gopcxmlda.TItem{
     {
-        ItemName: "my/OPC/path",
+        ItemName:              "my/OPC/path",
+        RequestedSamplingRate: 1000, // milliseconds
     },
 }
-options := map[string]string{
+options := map[string]interface{}{
     "ReturnItemTime": true,
     "ReturnItemPath": true,
     "ReturnItemName": true,
 }
-var ClientRequestHandle string
-var ClientItemHandles []string
-SubscriptionPingRate := 5000
-subscribeResponse, err := s.Subscribe(context.Background(), items, ClientRequestHandle, ClientItemHandles, "ns1", true, SubscriptionPingRate, false, options)
-// for the SubscriptionPolledRefresh and SubscriptionCancel functionality see TestLiveSubscribe in live_test.go
+var clientRequestHandle string
+var clientItemHandles []string
+subscriptionPingRate := uint(5000) // milliseconds
+subscribeResponse, err := s.Subscribe(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", true, subscriptionPingRate, options)
+if err != nil {
+    log.Fatal(err)
+}
+if subscribeResponse.Response.ServerSubHandle == "" {
+    log.Fatal("no subscription was created: ", subscribeResponse.ItemResults())
+}
 ```
+
+Each item's `DeadBand`, `RequestedSamplingRate` and `EnableBuffering` are always sent, so a
+`RequestedSamplingRate` left at 0 requests the fastest practical rate, not the server's
+default. If the server rejects all items, `ServerSubHandle` is empty, and `err` is `nil`
+unless the response has `<Errors>` (see [Errors](#errors)).
+
+`Subscribe` and `SubscriptionPolledRefresh` send `Server.LocaleID` in the request's
+`Options`, so that texts come in that language. A `"LocaleID"` key in the options map
+takes precedence.
+
+`Subscribe` returns an error without contacting the server if the subscription ping rate
+or an item's `RequestedSamplingRate` exceeds `math.MaxInt32`, or if an item's `DeadBand`
+is not between 0 and 100 (percent).
+
+### SubscriptionPolledRefresh and SubscriptionCancel
+```go
+// subscribeResponse is the response of Subscribe above.
+serverSubHandle := subscribeResponse.Response.ServerSubHandle
+serverTime := gopcxmlda.TServerTime{ServerTime: subscribeResponse.Response.Result.ReplyTime}
+var pollRequestHandle string
+for i := 0; i < 10; i++ {
+    // The server holds the request until serverTime + 1000 ms.
+    refresh, err := s.SubscriptionPolledRefresh(context.Background(), serverSubHandle, 1000, "ns1", &pollRequestHandle, nil, serverTime)
+    if err != nil {
+        log.Fatal(err)
+    }
+    for _, item := range refresh.Response.ItemList.Items {
+        fmt.Println(item.ClientItemHandle, item.Value.Value)
+    }
+    serverTime.ServerTime = refresh.Response.Result.ReplyTime
+}
+
+var cancelRequestHandle string
+if _, err := s.SubscriptionCancel(context.Background(), serverSubHandle, "ns1", &cancelRequestHandle); err != nil {
+    log.Fatal(err)
+}
+```
+
+The third argument of `SubscriptionPolledRefresh` is a hold offset in milliseconds, not the
+ping rate of `Subscribe`: it is added to `TServerTime.ServerTime` (or, with
+`UseClientTime`, to the client's clock) to form the absolute `HoldTime`. Use the
+`ReplyTime` of the previous response; a zero `TServerTime{}` yields a time long past, so
+the server does not hold the request. `WaitTime` is always 500 ms and `ReturnAllItems`
+false. The HTTP timeout (`Server.Timeout`, default 10 s, applied when the client is first
+created) must be longer than the hold offset plus 500 ms plus the network round trip.
 
 ### GetProperties
 ```go
-items := []TItem{
+items := []gopcxmlda.TItem{
     {
         ItemName: "my/OPC/path",
     },
 }
-propertyOptions := TPropertyOptions{
+propertyOptions := gopcxmlda.TPropertyOptions{
     ReturnAllProperties:  true,
     ReturnPropertyValues: true,
     ReturnErrorText:      true,
 }
-var ClientRequestHandle string
-properties, err := s.GetProperties(context.Background(), items, propertyOptions, &ClientRequestHandle, "ns1")
+var clientRequestHandle string
+properties, err := s.GetProperties(context.Background(), items, propertyOptions, &clientRequestHandle, "ns1")
+if err != nil {
+    log.Fatal(err)
+}
+for _, list := range properties.Response.PropertyList {
+    for _, property := range list.Properties {
+        fmt.Println(list.ItemName, property.Name, property.Value.Value)
+    }
+}
 ```
+
+To request single properties instead of all of them, list their standard names unprefixed
+in `TPropertyOptions.PropertyNames`, e.g. `[]string{"accessRights", "euType"}`.
+A returned `TProperties.Name` carries whatever prefix the server chose
+(`ns1:accessRights` or `accessRights`), so compare the local name.
+
+### Errors
+A SOAP fault is returned as `*SoapFaultError`. Currently, `*OpcResponseError` is returned
+whenever the response has an `<Errors>` element with an ID; the response is returned as
+well. That includes success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or
+`S_DATAQUEUEOVERFLOW`, with which the response is usable: `ItemResult.Failed()` tells error
+codes from success codes. Conversely, a `ResultID` on an item without an `<Errors>` element
+(e.g. with `ReturnErrorText` false, as `Browse` and `GetProperties` send unless it is set)
+produces no error, so check `ItemResults()` of the response.
+
+A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fault with
+`E_NOSUBSCRIPTION`.
 
 ## Security
 - **Transport:** requests are sent to `Server.Url` as it is. Over plain `http`, anyone on
@@ -227,8 +404,8 @@ properties, err := s.GetProperties(context.Background(), items, propertyOptions,
   (`MaxAge`, `RequestedSamplingRate`, `EnableBuffering`, `DeadBand`), so a returned item
   that you send again carries none that the server chose.
 - **Log entries:** errors are also written to the standard `log`. Each is a single line of
-  limited length, in which control characters are shown as escapes such as `\n`; the
-  returned error keeps the text as it was sent.
+  limited length, in which control characters are shown as escapes such as `\n`. The text
+  of the returned error contains them unescaped.
 - **Your own `Server.Client`:** it brings its own redirect policy, TLS configuration and
   timeouts. The library changes none of them, and `Server.Timeout` has no effect on it.
   The limits on responses still apply.
@@ -268,8 +445,9 @@ The live tests only compile with the `live` build tag, so a plain `go test ./...
 never contacts a server. They only read, with one exception: `TestLiveWrite` writes to a
 real item and is skipped unless `GOPCXMLDA_LIVE_WRITE=1` is set in the process
 environment. Setting it in `.env` has no effect. Even then it never changes a value: it
-reads the item's current value, writes exactly that value back in the item's own type,
-and reads again to check that nothing changed.
+reads the item's current value, writes exactly that value back in the item's own type
+(the element types of an `ArrayOfAnyType` can differ, see [Write](#write)), and reads again
+to check that nothing changed.
 
 `go test -fuzz=FuzzValueUnmarshalXML` searches for inputs that make value decoding
 panic, beyond the seed corpus that runs with every `go test`.

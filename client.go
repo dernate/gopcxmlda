@@ -64,6 +64,20 @@ func resolveRequestAndItemHandles(namespace string, ClientRequestHandle *string,
 	return namespace, nil
 }
 
+// withLocaleID returns options with the Server's LocaleID added, unless it is empty or
+// options already has a "LocaleID" of its own. The caller's map is not modified. The
+// server keeps no locale between calls, so each request has to ask for it.
+func (s *Server) withLocaleID(options map[string]interface{}) map[string]interface{} {
+	// A nil Server is left for send to reject.
+	if s == nil || s.LocaleID == "" {
+		return options
+	}
+	if _, ok := options["LocaleID"]; ok {
+		return options
+	}
+	return mergeOptions(options, map[string]interface{}{"LocaleID": s.LocaleID})
+}
+
 // GenerateClientHandles generates a random ClientRequestHandle and a specified number of ClientItemHandles.
 //
 // Parameters:
@@ -149,7 +163,23 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
-// - options (map[string]string): The options to use for the request.
+// - options (map[string]interface{}): The options to use for the request.
+//
+// Request options:
+//
+// The keys of the options map are sent verbatim, without validation, as attributes of
+// the request's <Options> element (the exception is "MaxAge", see below). The attributes
+// of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
+// ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
+// ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
+// "ReturnAllItems", "ReturnValuesOnReply", "ItemPath" or "ReqType", does not set the
+// request attribute of that name. A RequestDeadline may be passed as a time.Time; it is
+// sent as an xsd:dateTime in UTC.
+//
+// This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
+// The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. Read and
+// Write also replace a "LocaleID" key with Server.LocaleID, even if that is empty;
+// Subscribe and SubscriptionPolledRefresh let the key take precedence.
 //
 // Data freshness (MaxAge):
 //
@@ -176,7 +206,7 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 //				}
 //				options := map[string]interface{}{
 //					"ReturnItemTime": true,
-//					"returnItemPath": true,
+//					"ReturnItemPath": true,
 //				}
 //	         var ClientRequestHandle string
 //	         var ClientItemHandles []string
@@ -203,12 +233,21 @@ func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *s
 
 // Browse sends a browse request to the server and returns the browse response.
 // It takes the itemPath, namespace, and options as parameters.
-// The itemPath specifies the path of the item to browse.
+// The starting element is identified by itemPath together with options.ItemName; if
+// both are empty, the server browses the top level. If the server uses no paths, the
+// ItemName alone identifies the element. Only one level is returned: to browse below an
+// element, pass its ItemPath as itemPath and its ItemName as options.ItemName,
+// unchanged.
+//
+// If the server truncated the result and sent a ContinuationPoint, repeat the call with
+// the same arguments and options.ContinuationPoint set to it, as long as the response's
+// ContinuationPoint is not empty.
+//
 // It returns the browse response and an error if any.
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - itemPath (string): The path of the item to browse.
+// - itemPath (string): The ItemPath of the starting element (not its ItemName).
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - namespace (string): The namespace to use for the request.
 // - options (TBrowseOptions): The options to use for the request.
@@ -222,7 +261,7 @@ func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *s
 //		  _url, _ := url.Parse("http://opc-addr-or-IP.local:8080")
 //			 s := Server{Url: _url, LocaleID: "en-US", Timeout: 10 * time.Second}
 //	         var ClientRequestHandle string
-//				response, err := s.Browse(context.Background(), "My/Item", &ClientRequestHandle, "", TBrowseOptions{})
+//				response, err := s.Browse(context.Background(), "", &ClientRequestHandle, "", TBrowseOptions{ItemName: "My/Branch"})
 //				if err != nil {
 //					log.Fatal(err)
 //				} else {
@@ -249,11 +288,13 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items ([]TItem): The items to write to the server.
+// - items ([]TItem): The items to write to the server. Of each item, ItemPath, ItemName and Value are sent; see TItem. Value.Value must not be nil, even if Value.Type is set, and must be a slice if Value.Type is an ArrayOf* type. An empty Value.Type is inferred; the items are not modified.
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
-// - options (map[string]string): The options to use for the request.
+// - options (map[string]interface{}): The options to use for the request, see Read.
+//
+// ReturnValuesOnReply is always sent as true.
 //
 // Returns:
 // - (TWrite): The write result as a TWrite struct.
@@ -309,8 +350,20 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 // - ClientItemHandles: A pointer to a slice of strings representing the client item handles. If not provided, they will be generated.
 // - namespace: A string representing the namespace. Defaults to "ns0" if not provided.
 // - returnValuesOnReply: A boolean indicating whether to return values on reply.
-// - subscriptionPingRate: An unsigned integer representing the subscription ping rate.
-// - options: A map of additional options for the subscription.
+// - subscriptionPingRate: The requested SubscriptionPingRate in milliseconds: how long the server should wait for a sign of life from the client before it may drop the subscription. 0 leaves it to the server.
+// - options: A map of request options, see Read. Server.LocaleID is sent along unless the map has a "LocaleID" of its own.
+//
+// Each item's Deadband, RequestedSamplingRate (in milliseconds) and EnableBuffering are
+// always sent. A RequestedSamplingRate left at 0 therefore requests the fastest
+// practical rate, not the server's default rate.
+//
+// Check that the response's ServerSubHandle is not empty: if the server rejects all
+// items, it creates no subscription. The call returns no error in that case unless the
+// response has <Errors> (see OpcResponseError); the items carry their ResultIDs.
+//
+// subscriptionPingRate and each item's RequestedSamplingRate must not exceed
+// math.MaxInt32, and each item's DeadBand must be between 0 and 100 (percent); otherwise
+// an error is returned without contacting the server.
 //
 // Returns:
 // - TSubscribe: The subscription object.
@@ -342,7 +395,7 @@ func (s *Server) Subscribe(ctx context.Context, items []TItem, ClientRequestHand
 		return TSubscribe{}, err
 	}
 	payload, err := buildSubscribePayload(namespace, items, ClientRequestHandle, ClientItemHandles,
-		returnValuesOnReply, subscriptionPingRate, options)
+		returnValuesOnReply, subscriptionPingRate, s.withLocaleID(options))
 	if err != nil {
 		logError(err, "Subscribe")
 		return TSubscribe{}, err
@@ -395,11 +448,18 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // Parameters:
 // - ctx (context.Context): The context of the request.
 // - serverSubHandle (string): The handle of the server subscription to refresh (given by the server).
-// - SubscriptionPingRate (uint): The rate at which the subscription should be pinged.
+// - SubscriptionPingRate (uint): The hold offset in milliseconds. It is added to the time given by ServerTime to form the request's absolute HoldTime, before which the server does not return. Despite its name it is not the SubscriptionPingRate of Subscribe.
 // - namespace (string): The namespace to be used for the subscription. If empty, defaults to "ns0".
 // - ClientRequestHandle (*string): A pointer to a string representing the client request handle. If empty, a new handle will be generated.
-// - options (map[string]interface{}): A map of additional options for the subscription refresh request.
-// - ServerTime (TServerTime): The server time to be used in the request.
+// - options (map[string]interface{}): A map of request options, see Read. Server.LocaleID is sent along unless the map has a "LocaleID" of its own.
+// - ServerTime (TServerTime): The time the hold offset is added to, normally the ReplyTime of the previous response; see TServerTime.
+//
+// The request always has a WaitTime of 500 ms, which the server additionally waits after
+// the HoldTime while there are no changes, and ReturnAllItems false. The HTTP timeout
+// must therefore be longer than the hold offset plus 500 ms plus the network round trip,
+// or the call fails with a timeout. It is Server.Timeout (default 10 s) as of the first
+// request, when the Client is created, or the Timeout of a Client you supplied; a
+// deadline of ctx applies too.
 //
 // Returns:
 // - TSubscriptionPolledRefresh: The response from the server containing the refreshed subscription details.
@@ -410,7 +470,9 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 //		  _url, _ := url.Parse("http://opc-addr-or-IP.local:8080")
 //			 s := Server{Url: _url, LocaleID: "en-US", Timeout: 10 * time.Second}
 //	      var ClientRequestHandle string
-//			 response, err := s.SubscriptionPolledRefresh(context.Background(), "subHandle123", 1000, "ns1", &ClientRequestHandle, map[string]interface{}{}, TServerTime{})
+//	      // the ReplyTime of the Subscribe response or of the previous refresh
+//	      var lastReplyTime time.Time
+//			 response, err := s.SubscriptionPolledRefresh(context.Background(), "subHandle123", 1000, "ns1", &ClientRequestHandle, nil, TServerTime{ServerTime: lastReplyTime})
 //			 if err != nil {
 //				 log.Fatal(err)
 //			 } else {
@@ -424,7 +486,7 @@ func (s *Server) SubscriptionPolledRefresh(ctx context.Context, serverSubHandle 
 		return TSubscriptionPolledRefresh{}, err
 	}
 	payload, err := buildSubscriptionPolledRefreshPayload(serverSubHandle, namespace, ClientRequestHandle,
-		SubscriptionPingRate, options, ServerTime)
+		SubscriptionPingRate, s.withLocaleID(options), ServerTime)
 	if err != nil {
 		logError(err, "SubscriptionPolledRefresh")
 		return TSubscriptionPolledRefresh{}, err

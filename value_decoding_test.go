@@ -288,6 +288,8 @@ func FuzzValueUnmarshalXML(f *testing.F) {
 		`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfDouble"><ns1:double>1</ns1:double></Value>`,
 		`<Value ` + valueNamespaces + ` xsi:type="ns1:OPCQuality" QualityField="good"/>`,
 		`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfInt"><ns1:int>`,
+		`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfAnyType"><ns1:anyType xsi:nil="true"/></Value>`,
+		`<Value xsi:nil="true"><a>`,
 		`<Value xsi:type=":">x</Value>`,
 		`<Value type="a:b:c"></Value>`,
 		`<Value>`,
@@ -360,6 +362,62 @@ func TestValueDecodesArrayOfAnyType(t *testing.T) {
 
 	if _, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:ArrayOfAnyType"><ns1:anyType>1</ns1:anyType></Value>`); err == nil {
 		t.Fatal("expected an error for an ArrayOfAnyType element without xsi:type")
+	}
+}
+
+// TestValueDecodesNil covers the null values the specification announces with xsi:nil
+// (write-only items, items without a value yet, nillable ArrayOfAnyType elements): they
+// decode to a nil Value - neither an error nor a made-up zero value.
+func TestValueDecodesNil(t *testing.T) {
+	cases := []struct {
+		name, doc string
+		want      TValue
+	}{
+		{"untyped", `<Value ` + valueNamespaces + ` xsi:nil="true"/>`, TValue{}},
+		{"nil=1", `<Value ` + valueNamespaces + ` xsi:nil="1"></Value>`, TValue{}},
+		{"nil with whitespace", `<Value ` + valueNamespaces + ` xsi:nil=" true&#10;"/>`, TValue{}},
+		{"undeclared xsi prefix", `<Value xsi:nil="true"/>`, TValue{}},
+		{"int", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="true"/>`, TValue{Type: "int", Namespace: "xsd"}},
+		{"nil before type", `<Value ` + valueNamespaces + ` xsi:nil="true" xsi:type="xsd:boolean"/>`, TValue{Type: "boolean", Namespace: "xsd"}},
+		{"string", `<Value ` + valueNamespaces + ` xsi:type="xsd:string" xsi:nil="true"/>`, TValue{Type: "string", Namespace: "xsd"}},
+		{"dateTime", `<Value ` + valueNamespaces + ` xsi:type="xsd:dateTime" xsi:nil="true"/>`, TValue{Type: "dateTime", Namespace: "xsd"}},
+		{"array", `<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfInt" xsi:nil="true"/>`, TValue{Type: "ArrayOfInt", Namespace: "ns1"}},
+		{"nil=false", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="false">42</Value>`, TValue{Type: "int", Namespace: "xsd", Value: 42}},
+		{"nil=0", `<Value ` + valueNamespaces + ` xsi:type="xsd:int" xsi:nil="0">42</Value>`, TValue{Type: "int", Namespace: "xsd", Value: 42}},
+		{"ArrayOfAnyType elements", `<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfAnyType">` +
+			`<ns1:anyType xsi:type="xsd:int">1</ns1:anyType><ns1:anyType xsi:nil="true"/>` +
+			`<ns1:anyType xsi:type="xsd:int" xsi:nil="true"/><ns1:anyType xsi:type="xsd:string">a</ns1:anyType></Value>`,
+			TValue{Type: "ArrayOfAnyType", Namespace: "ns1", Value: []interface{}{1, nil, nil, "a"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := decodeValue(t, tc.doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(v, tc.want) {
+				t.Fatalf("expected %#v, got %#v", tc.want, v)
+			}
+		})
+	}
+	for _, doc := range []string{
+		`<Value ` + valueNamespaces + `/>`,
+		`<Value ` + valueNamespaces + ` xsi:nil="false"/>`,
+	} {
+		if _, err := decodeValue(t, doc); err == nil {
+			t.Errorf("expected an error for a value with neither a type nor xsi:nil: %s", doc)
+		}
+	}
+	// Only the xsi:nil attribute marks a null value. A type that merely is called "nil" is
+	// an unknown type like any other, so that its content is not dropped silently.
+	for _, doc := range []string{
+		`<Value ` + valueNamespaces + ` xsi:type="xsi:nil"/>`,
+		`<Value ` + valueNamespaces + ` xsi:type="xsd:nil">5</Value>`,
+		`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfAnyType"><ns1:anyType xsi:type="nil">5</ns1:anyType></Value>`,
+	} {
+		if _, err := decodeValue(t, doc); err == nil {
+			t.Errorf("expected an error for the unknown type \"nil\": %s", doc)
+		}
 	}
 }
 
@@ -507,5 +565,156 @@ func TestArrayElementWritesBackAsScalar(t *testing.T) {
 	}
 	if !strings.Contains(payload, `<ns1:Value xsi:type="xsd:unsignedInt">0</ns1:Value>`) {
 		t.Fatalf("expected a scalar xsd:unsignedInt value, got: %s", payload)
+	}
+}
+
+// writtenValue sends value with the public Write and returns the <Value> element the
+// server received.
+func writtenValue(t *testing.T, value TValue) string {
+	t.Helper()
+	body := writeRequestBody(t, []TItem{{ItemName: "Item1", Value: value}})
+	element := regexp.MustCompile(`<ns1:Value .*?</ns1:Value>`).FindString(body)
+	if element == "" {
+		t.Fatalf("no Value element in: %s", body)
+	}
+	return element
+}
+
+// writeAndDecode sends value with the public Write and returns the content of the <Value>
+// element the server received, along with what the library's own decoder reads from it.
+func writeAndDecode(t *testing.T, value TValue) (string, TValue) {
+	t.Helper()
+	element := writtenValue(t, value)
+	decoded, err := decodeValue(t, `<ns1:Value `+valueNamespaces+element[len(`<ns1:Value`):])
+	if err != nil {
+		t.Fatalf("decoding %s: %v", element, err)
+	}
+	return element, decoded
+}
+
+// TestWriteNamesArrayElementsAfterDeclaredType pins down that the elements of an array are
+// named as the WSDL defines for the declared array type, whatever the Go element type: for
+// values as returned by Read as well as for a type forced by the caller.
+func TestWriteNamesArrayElementsAfterDeclaredType(t *testing.T) {
+	ts := time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC)
+	cases := []struct {
+		arrayType, element string
+		value              interface{}
+		text               string
+		want               interface{}
+	}{
+		{"ArrayOfByte", "byte", []int16{1}, "1", int8(1)},
+		{"ArrayOfShort", "short", []int{1}, "1", int16(1)},
+		{"ArrayOfUnsignedShort", "unsignedShort", []int{1}, "1", uint16(1)},
+		{"ArrayOfInt", "int", []int64{1}, "1", 1},
+		{"ArrayOfUnsignedInt", "unsignedInt", []uint64{1}, "1", uint(1)},
+		{"ArrayOfLong", "long", []int{1}, "1", int64(1)},
+		{"ArrayOfUnsignedLong", "unsignedLong", []int{1}, "1", uint64(1)},
+		{"ArrayOfFloat", "float", []float64{1.5}, "1.5", float32(1.5)},
+		{"ArrayOfDecimal", "decimal", []float64{1.5}, "1.5", 1.5},
+		{"ArrayOfDecimal", "decimal", []interface{}{1.5}, "1.5", 1.5}, // as returned by Read
+		{"ArrayOfDouble", "double", []float32{1.5}, "1.5", 1.5},
+		{"ArrayOfBoolean", "boolean", []int{1}, "1", true},
+		{"ArrayOfString", "string", []int{1}, "1", "1"},
+		{"ArrayOfDateTime", "dateTime", []string{"2026-09-25T15:38:06Z"}, "2026-09-25T15:38:06Z", ts},
+	}
+	for _, tc := range cases {
+		t.Run(tc.arrayType+"/"+reflect.TypeOf(tc.value).String(), func(t *testing.T) {
+			element, decoded := writeAndDecode(t, TValue{Type: tc.arrayType, Value: tc.value})
+			want := `<ns1:Value xsi:type="ns1:` + tc.arrayType + `"><ns1:` + tc.element + `>` + tc.text + `</ns1:` + tc.element + `></ns1:Value>`
+			if element != want {
+				t.Errorf("expected %s, got %s", want, element)
+			}
+			if !reflect.DeepEqual(decoded.Value, []interface{}{tc.want}) {
+				t.Errorf("expected [%#v] after the round trip, got %#v", tc.want, decoded.Value)
+			}
+		})
+	}
+}
+
+// TestWriteArrayOfAnyType pins down the structure the specification shows for an
+// ArrayOfAnyType: <anyType> elements which each carry their own xsi:type, qualified like
+// that of a top-level value, and which may be arrays themselves.
+func TestWriteArrayOfAnyType(t *testing.T) {
+	ts := time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC)
+	const open, end = `<ns1:Value xsi:type="ns1:ArrayOfAnyType">`, `</ns1:Value>`
+	cases := []struct {
+		name  string
+		value interface{}
+		want  string
+		again []interface{}
+	}{
+		{"scalars", []interface{}{1, "x<y", 2.5, true, ts, []byte{1, 2, 3}},
+			`<ns1:anyType xsi:type="xsd:int">1</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:string">x&lt;y</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:double">2.5</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:boolean">true</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:dateTime">2026-09-25T15:38:06Z</ns1:anyType>` +
+				`<ns1:anyType xsi:type="xsd:base64Binary">AQID</ns1:anyType>`,
+			[]interface{}{1, "x<y", 2.5, true, ts, []byte{1, 2, 3}}},
+		{"nested typed slice", []interface{}{"x", []int{2, 3}},
+			`<ns1:anyType xsi:type="xsd:string">x</ns1:anyType>` +
+				`<ns1:anyType xsi:type="ns1:ArrayOfInt"><ns1:int>2</ns1:int><ns1:int>3</ns1:int></ns1:anyType>`,
+			[]interface{}{"x", []interface{}{2, 3}}},
+		{"nested []interface{}", []interface{}{[]interface{}{1, []interface{}{"y"}}},
+			`<ns1:anyType xsi:type="ns1:ArrayOfAnyType">` +
+				`<ns1:anyType xsi:type="xsd:int">1</ns1:anyType>` +
+				`<ns1:anyType xsi:type="ns1:ArrayOfAnyType"><ns1:anyType xsi:type="xsd:string">y</ns1:anyType></ns1:anyType>` +
+				`</ns1:anyType>`,
+			[]interface{}{[]interface{}{1, []interface{}{"y"}}}},
+		{"typed slice", []int{1, 2},
+			`<ns1:anyType xsi:type="xsd:int">1</ns1:anyType><ns1:anyType xsi:type="xsd:int">2</ns1:anyType>`,
+			[]interface{}{1, 2}},
+		{"empty", []interface{}{}, ``, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			element, decoded := writeAndDecode(t, TValue{Type: "ArrayOfAnyType", Value: tc.value})
+			if want := open + tc.want + end; element != want {
+				t.Errorf("expected %s, got %s", want, element)
+			}
+			if !reflect.DeepEqual(decoded.Value, tc.again) {
+				t.Errorf("expected %#v after the round trip, got %#v", tc.again, decoded.Value)
+			}
+			// A value as returned by Read can be written back.
+			if _, again := writeAndDecode(t, decoded); !reflect.DeepEqual(again, decoded) {
+				t.Errorf("expected %#v after writing the read value back, got %#v", decoded, again)
+			}
+		})
+	}
+}
+
+// TestWriteDateAndTimeForms pins down that a time.Time forced to the type date or time is
+// written in the lexical form of that type, not as a dateTime, and that values read as
+// date or time can be written back.
+func TestWriteDateAndTimeForms(t *testing.T) {
+	cest := time.FixedZone("CEST", 2*3600)
+	cases := []struct {
+		typ   string
+		value time.Time
+		text  string
+		want  time.Time
+	}{
+		{"date", time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC), "2026-09-25Z", time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)},
+		{"date", time.Date(2026, 9, 25, 0, 0, 0, 0, cest), "2026-09-25+02:00", time.Date(2026, 9, 25, 0, 0, 0, 0, cest)},
+		{"date", time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC), "2026-09-25Z", time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)},
+		{"time", time.Date(0, 1, 1, 15, 38, 6, 0, time.UTC), "15:38:06Z", time.Date(0, 1, 1, 15, 38, 6, 0, time.UTC)},
+		{"time", time.Date(0, 1, 1, 15, 38, 6, 500000000, cest), "15:38:06.5+02:00", time.Date(0, 1, 1, 15, 38, 6, 500000000, cest)},
+		{"time", time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC), "15:38:06Z", time.Date(0, 1, 1, 15, 38, 6, 0, time.UTC)},
+		{"dateTime", time.Date(2026, 9, 25, 15, 38, 6, 0, cest), "2026-09-25T15:38:06+02:00", time.Date(2026, 9, 25, 15, 38, 6, 0, cest)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.typ+"/"+tc.text, func(t *testing.T) {
+			element, decoded := writeAndDecode(t, TValue{Type: tc.typ, Value: tc.value})
+			if want := `<ns1:Value xsi:type="xsd:` + tc.typ + `">` + tc.text + `</ns1:Value>`; element != want {
+				t.Errorf("expected %s, got %s", want, element)
+			}
+			if !isEqualTime(decoded.Value, tc.want) {
+				t.Errorf("expected %v after the round trip, got %#v", tc.want, decoded.Value)
+			}
+			if again, _ := writeAndDecode(t, decoded); again != element {
+				t.Errorf("expected the read value to be written back as %s, got %s", element, again)
+			}
+		})
 	}
 }

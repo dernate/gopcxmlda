@@ -148,3 +148,42 @@ func TestValueDepthLimitAppliesToEveryResponse(t *testing.T) {
 		})
 	}
 }
+
+// TestValueDepthLimitAppliesToEveryElement goes through the kinds of elements an
+// ArrayOfAnyType can hold: each decodes on the last level, and each is an error below it,
+// even a null element, which is not decoded.
+func TestValueDepthLimitAppliesToEveryElement(t *testing.T) {
+	for name, tc := range map[string]struct {
+		element string
+		want    interface{}
+	}{
+		"scalar":         {intElement, 7},
+		"typed array":    {`<a xsi:type="ns1:ArrayOfInt"><int>7</int></a>`, []interface{}{7}},
+		"empty array":    {`<a xsi:type="ns1:ArrayOfAnyType"/>`, []interface{}(nil)},
+		"null":           {`<a xsi:nil="true"/>`, nil},
+		"null of a type": {`<a xsi:type="ns1:ArrayOfAnyType" xsi:nil="true"/>`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, err := decodeValue(t, nestedArrays(maxValueDepth-1, tc.element))
+			if err != nil {
+				t.Fatalf("expected an element at the limit to decode, got: %v", err)
+			}
+			got := v.Value
+			for i := 0; i < maxValueDepth-1; i++ {
+				list, ok := got.([]interface{})
+				if !ok || len(list) != 1 {
+					t.Fatalf("level %d: expected an array of one element, got %v", i+1, got)
+				}
+				got = list[0]
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("expected %#v, got %#v", tc.want, got)
+			}
+
+			_, err = decodeValue(t, nestedArrays(maxValueDepth, tc.element))
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("more than %d levels", maxValueDepth)) {
+				t.Errorf("expected an error naming the limit, got: %v", err)
+			}
+		})
+	}
+}

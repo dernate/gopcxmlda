@@ -28,3 +28,6 @@ gold_tests/
 
 # Local Claude Code instructions
 CLAUDE.md
+
+# Local text extraction of the specification PDF (pdftotext), for searching
+docs/OPCDataAccessXMLSpecification.txt
