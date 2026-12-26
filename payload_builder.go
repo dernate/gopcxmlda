@@ -102,7 +102,8 @@ func newXmlOptions(namespace, elementName string, options map[string]interface{}
 
 // optionAttrs renders options as attributes. A time.Time, e.g. a RequestDeadline, is
 // written as an xsd:dateTime in UTC instead of in Go's default format; one that has no such
-// form is an error, see formatXsdTime.
+// form is an error, see formatXsdTime. So is a slice, map, struct or pointer (or a channel or
+// function) without a text form of its own: no attribute takes one, and see hasOwnText.
 func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 	attrs := make([]xml.Attr, 0, len(options))
 	for key, value := range options {
@@ -112,6 +113,12 @@ func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 				return nil, fmt.Errorf("gopcxmlda: option %q: %w", key, err)
 			}
 			value = text
+		}
+		switch reflect.ValueOf(value).Kind() {
+		case reflect.Slice, reflect.Array, reflect.Map, reflect.Struct, reflect.Ptr, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+			if !hasOwnText(value) {
+				return nil, fmt.Errorf("gopcxmlda: option %q: a value of type %T can't be written as an attribute", key, value)
+			}
 		}
 		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: key}, Value: fmt.Sprintf("%v", value)})
 	}

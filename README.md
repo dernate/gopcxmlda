@@ -211,7 +211,8 @@ server has already acted by then: the values are written, the subscription is cr
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
 verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`,
 see below). XML whitespace around a key is trimmed; a key that is empty then is left out,
-and two keys that are equal then are an error. A key has to be an XML name (no space, quote
+and two keys that are equal then are an error. A value is sent in its text form; a slice, map,
+struct or pointer without a `String` method (or one like it) is an error. A key has to be an XML name (no space, quote
 or `<` within it, for example), and values follow [Text in requests](#text-in-requests); which attribute a key names is not checked.
 The attributes the specification defines there are
 `ReturnErrorText`, `ReturnDiagnosticInfo`, `ReturnItemTime`, `ReturnItemPath`,
