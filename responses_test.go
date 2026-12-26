@@ -704,7 +704,9 @@ var failedAndGoodItem = []TItem{
 // TestEmptyNumberOfFailedItemIsNil checks that an empty number or boolean on an item with
 // an error code is no value and keeps the response, with everything else in it.
 func TestEmptyNumberOfFailedItemIsNil(t *testing.T) {
-	check := func(t *testing.T, call, resultID, typ, content string) {
+	// checkAs takes the ResultID as it is written into the response and as TItem.Error has to
+	// hold it.
+	checkAs := func(t *testing.T, call, resultID, wantID, typ, content string) {
 		t.Helper()
 		c := callsWithItems[call]
 		s := bodyServer(t, c.body(`ItemName="Plant/B" ResultID="`+resultID+`"`,
@@ -715,21 +717,25 @@ func TestEmptyNumberOfFailedItemIsNil(t *testing.T) {
 		if !errors.As(err, &opcErr) {
 			t.Fatalf("expected an *OpcResponseError, got: %v", err)
 		}
-		if opcErr.Id != items[0].Error || len(opcErr.Items) != 1 || opcErr.Items[0].ItemName != "Plant/B" {
-			t.Errorf("expected the error to report Plant/B, got %+v", opcErr)
+		if opcErr.Id != wantID || len(opcErr.Items) != 1 || opcErr.Items[0].ItemName != "Plant/B" {
+			t.Errorf("expected the error to report Plant/B with %q, got %+v", wantID, opcErr)
 		}
 		want := []TItem{
 			// The same Type and Namespace as with xsi:nil="true", see TestValueDecodesNil.
-			{ItemName: "Plant/B", Error: items[0].Error, Value: TValue{Type: typ, Namespace: "xsd"},
+			{ItemName: "Plant/B", Error: wantID, Value: TValue{Type: typ, Namespace: "xsd"},
 				Quality: TQuality{QualityField: "bad", LimitField: "none", VendorField: "0"}},
 			{ItemName: "Plant/Power", Value: TValue{Type: "int", Namespace: "xsd", Value: 74}},
 		}
-		if !strings.Contains(html.UnescapeString(resultID), items[0].Error) || !reflect.DeepEqual(items, want) {
+		if !reflect.DeepEqual(items, want) {
 			t.Errorf("expected %+v, got %+v", want, items)
 		}
 		if subscribe, ok := response.(TSubscribe); ok && subscribe.Response.ServerSubHandle != "sub-7" {
 			t.Errorf("expected the ServerSubHandle to be kept, got %q", subscribe.Response.ServerSubHandle)
 		}
+	}
+	check := func(t *testing.T, call, resultID, typ, content string) {
+		t.Helper()
+		checkAs(t, call, resultID, html.UnescapeString(resultID), typ, content)
 	}
 	for call := range callsWithItems {
 		t.Run(call, func(t *testing.T) { check(t, call, "E_FAIL", "double", "") })
@@ -748,7 +754,7 @@ func TestEmptyNumberOfFailedItemIsNil(t *testing.T) {
 	}
 	t.Run("ResultID after another attribute named so", func(t *testing.T) {
 		// Whatever TItem.Error holds decides, so that the call can't succeed with a nil value.
-		check(t, "Read", `S_CLAMP" ns1:ResultID="E_FAIL`, "double", "")
+		checkAs(t, "Read", `S_CLAMP" ns1:ResultID="E_FAIL`, "E_FAIL", "double", "")
 	})
 }
 
@@ -827,6 +833,15 @@ func TestEmptyUntypedOrTimeValueOfFailedItemIsNil(t *testing.T) {
 // not, still discards the response.
 func TestFailedItemStaysFailFastOtherwise(t *testing.T) {
 	const emptyDouble = `<Value xsi:type="xsd:double"/>`
+	// What the error says for an empty element of an array. Without it, such a case would also
+	// pass if the element were taken for no value: encoding/xml then reports that the <Value>
+	// was not read to its end, which is an error too, but not the one meant.
+	arrayCauses := map[string]string{
+		"empty array element":     "empty ArrayOfDouble element",
+		"empty anyType element":   "empty int value",
+		"empty anyType dateTime":  `"" is not a valid xsd:dateTime`,
+		"untyped anyType element": "missing xsi:type attribute on <anyType> element",
+	}
 	for name, tc := range map[string]struct{ attrs, value string }{
 		"no ResultID":                   {``, emptyDouble},
 		"empty second Value":            {``, `<Value xsi:type="xsd:double">1</Value>` + emptyDouble},
@@ -871,6 +886,9 @@ func TestFailedItemStaysFailFastOtherwise(t *testing.T) {
 				var opcErr *OpcResponseError
 				if err == nil || errors.As(err, &opcErr) {
 					t.Fatalf("expected a decoding error, got: %v", err)
+				}
+				if cause := arrayCauses[name]; !strings.Contains(err.Error(), cause) {
+					t.Errorf("expected the error to say %q, got: %v", cause, err)
 				}
 				if !reflect.ValueOf(response).IsZero() {
 					t.Errorf("expected a zero response, got %+v", response)

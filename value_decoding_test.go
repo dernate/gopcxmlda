@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata" // for TestEndOfDayIsNextMidnight
 )
 
 const valueNamespaces = `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
@@ -946,15 +947,15 @@ func TestValueIntegersAreDecimal(t *testing.T) {
 // occurs, and exactly like the usual form of that instant.
 func TestEndOfDayIsNextMidnight(t *testing.T) {
 	// time.Parse uses time.Local for an offset that is in effect there. Its change to
-	// summer time on 2026-03-29 must not shift the result.
+	// summer time on 2026-03-29 must not shift the result. The import of time/tzdata makes
+	// the zone available on a system without a time zone database, too.
 	berlin, err := time.LoadLocation("Europe/Berlin")
 	if err != nil {
-		t.Logf("no time zone database, testing without a change of the local offset: %v", err)
-	} else {
-		local := time.Local
-		time.Local = berlin
-		defer func() { time.Local = local }()
+		t.Fatal(err)
 	}
+	local := time.Local
+	time.Local = berlin
+	defer func() { time.Local = local }()
 
 	for _, tc := range []struct{ text, same string }{
 		{"2026-03-01T24:00:00Z", "2026-03-02T00:00:00Z"},
@@ -1378,7 +1379,7 @@ func TestTimeFormsOfTimeParse(t *testing.T) {
 			t.Errorf("%s %q: %v, %v", tc.typ, tc.text, err, strictErr)
 			continue
 		}
-		if !reflect.DeepEqual(comparable(got.Value), comparable(want.Value)) {
+		if !reflect.DeepEqual(asComparable(got.Value), asComparable(want.Value)) {
 			t.Errorf("%s %q: expected %v, got %v", tc.typ, tc.text, want.Value, got.Value)
 		}
 	}
