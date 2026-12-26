@@ -290,6 +290,23 @@ func TestTextXMLCanCarryArrivesUnchanged(t *testing.T) {
 	}
 }
 
+// TestRequestTextCheckRejectsAKindItCannotCheck pins down that a field of a kind the check
+// can't look into is an error, and is not passed on unchecked: a field added to a request
+// struct later must not get text to the server that nothing has looked at. An interface is
+// such a kind; encoding/xml would write the string in it with U+FFFD for the bad character.
+func TestRequestTextCheckRejectsAKindItCannotCheck(t *testing.T) {
+	for name, body := range map[string]interface{}{
+		"interface":            struct{ Text interface{} }{"a\x00b"},
+		"interface in a slice": struct{ Items []struct{ Text interface{} } }{[]struct{ Text interface{} }{{"a\x00b"}}},
+		"map":                  struct{ Texts map[string]string }{map[string]string{"a": "b\x00"}},
+	} {
+		payload, err := marshalPayload("ns0", body)
+		if err == nil || !strings.Contains(err.Error(), "can't check a "+strings.Fields(name)[0]) || !strings.Contains(err.Error(), "Text") {
+			t.Errorf("%s: expected an error naming the field and its kind, got %q, %v", name, payload, err)
+		}
+	}
+}
+
 // TestNamespaceHasToBeAFreePrefix pins down that the namespace argument, which is written as
 // the prefix of the OPC XML-DA namespace, has to be a name without a colon and none that the
 // request binds to another namespace already.
