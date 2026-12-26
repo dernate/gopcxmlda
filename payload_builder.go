@@ -104,14 +104,14 @@ func newXmlOptions(namespace, elementName string, options map[string]interface{}
 // RequestDeadline, is written as an xsd:dateTime in UTC instead of in Go's default format; one that has no such
 // form is an error, see formatXsdTime. So is a slice, map, struct or pointer (or a channel or
 // function) without a text form of its own: no attribute takes one, and see hasOwnText. A nil
-// value has no text at all, and fmt would make "<nil>" of it.
+// value or pointer has no text at all, and fmt would make "<nil>" of it.
 func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 	attrs := make([]xml.Attr, 0, len(options))
 	for key, value := range options {
-		if value == nil {
+		if rv := reflect.ValueOf(value); value == nil || rv.Kind() == reflect.Ptr && rv.IsNil() {
 			return nil, fmt.Errorf("gopcxmlda: option %q: nil can't be written as an attribute, leave the key out instead", key)
 		}
-		if t, ok := value.(*time.Time); ok && t != nil {
+		if t, ok := value.(*time.Time); ok {
 			value = *t
 		}
 		if t, ok := value.(time.Time); ok {

@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/xml"
 	"io"
+	"math/big"
 	"net/http"
 	"path"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // stationName has its own text form, like any fmt.Stringer passed as a value.
@@ -346,7 +348,8 @@ func TestNamespaceHasToBeAFreePrefix(t *testing.T) {
 }
 
 // TestOptionKeys pins down that a key of the options map, which becomes an attribute name,
-// has to be an XML name without a colon, and that a nil value, which has no text, is an error.
+// has to be an XML name without a colon, and that a nil value or pointer, which has no text, is an
+// error.
 func TestOptionKeys(t *testing.T) {
 	var request []byte
 	s := answeringServer(t, &request)
@@ -399,13 +402,15 @@ func TestOptionKeys(t *testing.T) {
 				}
 				receivedTexts(t, request) // well-formed
 			}
-			request = nil
-			err := call(map[string]interface{}{"RequestDeadline": nil})
-			if err == nil || !strings.Contains(err.Error(), `option "RequestDeadline"`) || strings.Contains(err.Error(), "<nil>") {
-				t.Errorf("nil value: expected an error naming the option, got %v", err)
-			}
-			if request != nil {
-				t.Errorf("nil value: server contacted: %s", request)
+			for _, value := range []interface{}{nil, (*time.Time)(nil), (*big.Int)(nil), (*bool)(nil)} {
+				request = nil
+				err := call(map[string]interface{}{"RequestDeadline": value})
+				if err == nil || !strings.Contains(err.Error(), `option "RequestDeadline": nil`) || strings.Contains(err.Error(), "<nil>") {
+					t.Errorf("nil value of type %T: expected an error naming the option, got %v", value, err)
+				}
+				if request != nil {
+					t.Errorf("nil value of type %T: server contacted: %s", value, request)
+				}
 			}
 		})
 	}
