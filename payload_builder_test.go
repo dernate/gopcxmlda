@@ -1925,21 +1925,27 @@ func TestWriteSendsTheValueTypeQualifier(t *testing.T) {
 	}
 }
 
-// TestWriteRejectsAnUnknownValueTypeQualifier pins down that a qualifier other than the three
-// types the specification names (p. 24, section 2.7.1) is an error naming the item, and nothing
-// is sent.
-func TestWriteRejectsAnUnknownValueTypeQualifier(t *testing.T) {
-	s, ts := newTestServer(t, func(http.ResponseWriter, *http.Request) {
-		t.Error("server contacted despite an unknown qualifier")
-	})
-	defer ts.Close()
+// TestWriteLeavesOutAnUnknownValueTypeQualifier pins down that a qualifier other than the three
+// types the specification names is not sent and is no error: on values of all other types it is
+// to be ignored (p. 31, section 3.1.5), so an item read with one can be written back.
+func TestWriteLeavesOutAnUnknownValueTypeQualifier(t *testing.T) {
+	s, request := requestServer(t)
 	for _, qualifier := range []string{"xsd:dateTime", "xsd:int", "Date", "xsd:", "xsd: date", "a:b:date", " ", "\u00a0date", "a\x00b"} {
-		crh, cih := "", []string(nil)
-		_, err := s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}},
-			{ItemName: "Commissioned", Value: TValue{Value: "P1D"}, ValueTypeQualifier: qualifier}}, &crh, &cih, "", nil)
-		if err == nil || !strings.Contains(err.Error(), "ValueTypeQualifier "+strconv.Quote(qualifier)) ||
-			!strings.Contains(err.Error(), `item 1 ("Commissioned")`) {
-			t.Errorf("%q: expected an error naming the qualifier and the item, got %v", qualifier, err)
+		crh, cih := "crh1", []string{"h0", "h1"}
+		if _, err := s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}, ValueTypeQualifier: qualifier},
+			{ItemName: "Commissioned", Value: TValue{Value: "P1D"}, ValueTypeQualifier: "s:duration"}}, &crh, &cih, "", nil); err != nil {
+			t.Errorf("%q: %v", qualifier, err)
+			continue
+		}
+		sent := request(t).Children[1].Children
+		if want := map[string]string{"ItemName": "Setpoint", "ClientItemHandle": "h0"}; !reflect.DeepEqual(sent[0].Attrs, want) {
+			t.Errorf("%q: expected the attributes %v, got %v", qualifier, want, sent[0].Attrs)
+		}
+		if value := sent[0].Children[0]; value.Type.Local != "int" || value.Text != "1" {
+			t.Errorf("%q: expected the int 1, got %v %q", qualifier, value.Type, value.Text)
+		}
+		if got := sent[1].Attrs["ValueTypeQualifier"]; got != "xsd:duration" {
+			t.Errorf("%q: expected the qualifier of the other item to be sent, got %q", qualifier, got)
 		}
 	}
 }

@@ -153,11 +153,11 @@ type TItem struct {
 	// dateTime and xsd:duration as string, and names the intended type here, e.g.
 	// "xsd:duration" on a Value of type string.
 	//
-	// Write sends it if it is not empty. It then has to be "date", "time" or "duration",
-	// with any prefix or none and optionally surrounded by XML whitespace, and is sent with
-	// the prefix xsd; anything else is an error, and nothing is sent. It does not change
-	// Value or the type that Value is sent as, nor is it checked against them. The other
-	// requests ignore it.
+	// Write sends it if it is "date", "time" or "duration", with any prefix or none and
+	// optionally surrounded by XML whitespace, and always with the prefix xsd. Anything else
+	// is left out: on values of all other types the qualifier is to be ignored. It does not
+	// change Value or the type that Value is sent as, nor is it checked against them. The
+	// other requests ignore it.
 	ValueTypeQualifier string `xml:"ValueTypeQualifier,attr"`
 	// DiagnosticInfo is the server's verbose, server-specific diagnostic information
 	// about the item, requested with the option "ReturnDiagnosticInfo" (on responses
