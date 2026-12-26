@@ -139,7 +139,9 @@ func writeList(b *strings.Builder, separator string, n int, entry func(i int) st
 // server reports one or more subscription handles it no longer recognizes. Use
 // errors.As to detect it in an error returned by SubscriptionPolledRefresh. The
 // subscription of such a handle is gone; a SoapFaultError whose FaultCode is
-// E_NOSUBSCRIPTION (compare with SameResultID) means the same.
+// E_NOSUBSCRIPTION (compare with SameResultID) means the same. An empty or null
+// <InvalidServerSubHandles> element names no handle: it is ignored, and on its own no
+// error.
 type InvalidServerSubHandlesError struct {
 	Handles []string
 }

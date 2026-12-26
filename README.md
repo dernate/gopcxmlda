@@ -577,7 +577,8 @@ has both, the error lists both, and `ItemResult.Failed()` tells them apart.
 A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fault with
 `E_NOSUBSCRIPTION`, depending on the server. To detect both, check for the first with
 `errors.As`, and for the second with `errors.As` for a `*SoapFaultError` whose `FaultCode`
-matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
+matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`. An empty
+`<InvalidServerSubHandles/>` in a response names no handle and is ignored.
 
 ## Limits and deliberate choices
 

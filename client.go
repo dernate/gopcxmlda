@@ -579,8 +579,17 @@ func (s *Server) SubscriptionPolledRefresh(ctx context.Context, serverSubHandle 
 	}
 
 	SPR, errReturn := doRequest[TSubscriptionPolledRefresh](ctx, s, payload, "SubscriptionPolledRefresh")
-	if len(SPR.Response.InvalidServerSubHandles) > 0 {
-		errReturn = errors.Join(errReturn, &InvalidServerSubHandlesError{Handles: SPR.Response.InvalidServerSubHandles})
+	// An empty or null <InvalidServerSubHandles> names no handle: the specification has null
+	// parameters ignored (section 3.1.2).
+	var handles []string
+	for _, handle := range SPR.Response.InvalidServerSubHandles {
+		if handle != "" {
+			handles = append(handles, handle)
+		}
+	}
+	SPR.Response.InvalidServerSubHandles = handles
+	if len(handles) > 0 {
+		errReturn = errors.Join(errReturn, &InvalidServerSubHandlesError{Handles: handles})
 		logError(errReturn, "SubscriptionPolledRefresh")
 	}
 	return SPR, errReturn
