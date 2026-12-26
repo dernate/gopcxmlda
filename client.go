@@ -178,9 +178,11 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // The keys of the options map are sent verbatim as attributes of the request's <Options>
 // element (the exception is "MaxAge", see below), apart from XML whitespace around a key,
 // which is trimmed; a key that is empty then is left out, and two keys that are equal then
-// are an error. So is a value that is nil or a nil pointer (except for the "MaxAge"
-// of Read) or a slice, map, struct or pointer without a text form of its own, such as a String method. Otherwise only
-// their form is checked, see Server. The attributes
+// are an error. So is a value that is nil or a nil pointer, slice, map, channel or function,
+// even with a String method, and a slice, map, struct, pointer, channel or function without a
+// text form of its own, such as a String method. The exception is the "MaxAge" of Read, for
+// which only nil and a nil *int mean "not set". Otherwise only the form of keys and values is
+// checked, see Server. The attributes
 // of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",

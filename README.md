@@ -230,8 +230,10 @@ server has already acted by then: the values are written, the subscription is cr
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
 verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`,
 see below). XML whitespace around a key is trimmed; a key that is empty then is left out,
-and two keys that are equal then are an error. A value is sent in its text form; `nil`, a nil pointer and a slice, map,
-struct or pointer without a `String` method (or one like it) are errors. A key has to be an XML name without a colon (no space, quote
+and two keys that are equal then are an error. A value is sent in its text form. `nil` and a nil pointer,
+slice, map, channel or function are errors, even with a `String` method, and so is a slice, map,
+struct, pointer, channel or function without a `String` method (or one like it). For `Read`'s
+`"MaxAge"`, only `nil` and a nil `*int` mean "not set". A key has to be an XML name without a colon (no space, quote
 or `<` within it, for example), and values follow [Text in requests](#text-in-requests); which attribute a key names is not checked.
 The attributes the specification defines there are
 `ReturnErrorText`, `ReturnDiagnosticInfo`, `ReturnItemTime`, `ReturnItemPath`,

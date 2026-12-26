@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"path"
 	"reflect"
@@ -348,9 +349,22 @@ func TestNamespaceHasToBeAFreePrefix(t *testing.T) {
 	}
 }
 
+// zoneNames, zoneFormat and zoneFeed are kinds that can be nil and have a text form of their own.
+type zoneNames map[string]string
+
+func (zoneNames) String() string { return "zones" }
+
+type zoneFormat func() string
+
+func (zoneFormat) String() string { return "format" }
+
+type zoneFeed chan string
+
+func (zoneFeed) String() string { return "feed" }
+
 // TestOptionKeys pins down that a key of the options map, which becomes an attribute name,
-// has to be an XML name without a colon, and that a nil value or pointer, which has no text, is an
-// error.
+// has to be an XML name without a colon, and that nil or a nil pointer, slice, map, channel or
+// function, which has no text, is an error, even if its type has a String method.
 func TestOptionKeys(t *testing.T) {
 	var request []byte
 	s := answeringServer(t, &request)
@@ -403,7 +417,8 @@ func TestOptionKeys(t *testing.T) {
 				}
 				receivedTexts(t, request) // well-formed
 			}
-			for _, value := range []interface{}{nil, (*time.Time)(nil), (*big.Int)(nil), (*bool)(nil)} {
+			for _, value := range []interface{}{nil, (*time.Time)(nil), (*big.Int)(nil), (*bool)(nil),
+				net.IP(nil), zoneNames(nil), zoneFormat(nil), zoneFeed(nil), []string(nil), map[string]string(nil)} {
 				request = nil
 				err := call(map[string]interface{}{"RequestDeadline": value})
 				if err == nil || !strings.Contains(err.Error(), `option "RequestDeadline": nil`) || strings.Contains(err.Error(), "<nil>") {

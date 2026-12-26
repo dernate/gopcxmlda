@@ -103,12 +103,13 @@ func newXmlOptions(namespace, elementName string, options map[string]interface{}
 // optionAttrs renders options as attributes. A time.Time or a pointer to one, e.g. a
 // RequestDeadline, is written as an xsd:dateTime in UTC instead of in Go's default format; one that has no such
 // form is an error, see formatXsdTime. So is a slice, map, struct or pointer (or a channel or
-// function) without a text form of its own: no attribute takes one, and see hasOwnText. A nil
-// value or pointer has no text at all, and fmt would make "<nil>" of it.
+// function) without a text form of its own: no attribute takes one, and see hasOwnText. Nil and
+// a nil pointer, slice, map, channel or function are an error even with one: there is no value
+// to write, and fmt would make "<nil>" of some.
 func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 	attrs := make([]xml.Attr, 0, len(options))
 	for key, value := range options {
-		if rv := reflect.ValueOf(value); value == nil || rv.Kind() == reflect.Ptr && rv.IsNil() {
+		if isNil(value) {
 			return nil, fmt.Errorf("gopcxmlda: option %q: nil can't be written as an attribute, leave the key out instead", key)
 		}
 		if t, ok := value.(*time.Time); ok {
@@ -130,6 +131,17 @@ func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: key}, Value: fmt.Sprintf("%v", value)})
 	}
 	return attrs, nil
+}
+
+// isNil reports whether value is nil or holds nil.
+func isNil(value interface{}) bool {
+	switch rv := reflect.ValueOf(value); rv.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Ptr, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // mergeOptions returns a new map containing options plus extra, without mutating
