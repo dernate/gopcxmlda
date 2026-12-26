@@ -525,6 +525,9 @@ once it passes.
 #    (testdata/responses) through every public method, plus payload, value-decoding,
 #    error-path and fuzz tests.
 go test -race ./...
+#    Checked for pull requests as well: format (gofmt must print nothing), vet, also of
+#    the live tests, and 32-bit.
+gofmt -l . && go vet ./... && go vet -tags live ./... && GOARCH=386 go test ./...
 
 # 2. Live, read-only: needs a reachable server in OPC_URL (environment or .env).
 go test ./... && go test -tags live -run '^TestLive' -v .
