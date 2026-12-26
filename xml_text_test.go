@@ -329,7 +329,7 @@ func TestNamespaceHasToBeAFreePrefix(t *testing.T) {
 }
 
 // TestOptionKeys pins down that a key of the options map, which becomes an attribute name,
-// has to be an XML name.
+// has to be an XML name without a colon.
 func TestOptionKeys(t *testing.T) {
 	var request []byte
 	s := answeringServer(t, &request)
@@ -358,7 +358,10 @@ func TestOptionKeys(t *testing.T) {
 	}
 	for operation, call := range calls {
 		t.Run(operation, func(t *testing.T) {
-			for _, key := range []string{"a b", `a"b`, "a<b", `a="1" b`, "a>b", "a/b", "1a", "-a", "a\x00b", "a\xffb"} {
+			for _, key := range []string{"a b", `a"b`, "a<b", `a="1" b`, "a>b", "a/b", "1a", "-a", "a\x00b", "a\xffb",
+				// A colon would make it a prefixed name: one with a prefix that isn't bound, or a
+				// namespace declaration, which can rebind a prefix of the request itself.
+				"demo:Flag", "xmlns:demo", "xmlns:ns0", "xsi:type", "a:b:c", ":", ":a", "a:"} {
 				request = nil
 				err := call(map[string]interface{}{key: "v"})
 				if err == nil || !strings.Contains(err.Error(), "option key") {
@@ -368,7 +371,7 @@ func TestOptionKeys(t *testing.T) {
 					t.Errorf("key %q: server contacted", key)
 				}
 			}
-			for _, key := range []string{"Kü", "Vendor.Option-1_x", "_a", "漢", "xmlns:demo", "demo:Flag"} {
+			for _, key := range []string{"Kü", "Vendor.Option-1_x", "_a", "漢"} {
 				request = nil
 				if err := call(map[string]interface{}{key: "v"}); err != nil {
 					t.Errorf("key %q: %v", key, err)

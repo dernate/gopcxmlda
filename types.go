@@ -18,8 +18,8 @@ import (
 // namespace and written values - has to be valid UTF-8 and may only contain characters XML
 // 1.0 can carry: tab, LF, CR and everything from U+0020 on except surrogates, U+FFFE and
 // U+FFFF. Otherwise the method returns an error and sends nothing. The keys of an options
-// map also have to be XML names, as they become attribute names; XML whitespace around them
-// is trimmed, see Read. A namespace argument is the prefix the request gives the OPC XML-DA
+// map also have to be XML names without a colon, as they become attribute names; XML
+// whitespace around them is trimmed, see Read. A namespace argument is the prefix the request gives the OPC XML-DA
 // namespace: it has to be an XML name without a colon, and none of SOAP-ENV, SOAP-ENC, xsi,
 // xsd, xml and xmlns, which are bound to other namespaces.
 //
