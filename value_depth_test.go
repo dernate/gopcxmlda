@@ -48,6 +48,17 @@ func TestValueDepthLimit(t *testing.T) {
 	}
 }
 
+// TestValueDepthIsTheDocumentedOne pins down the number itself, which the README and the
+// documentation of TValue promise: 64 levels decode, 65 don't.
+func TestValueDepthIsTheDocumentedOne(t *testing.T) {
+	if _, err := decodeValue(t, nestedArrays(64, "")); err != nil {
+		t.Errorf("expected 64 levels to decode, got: %v", err)
+	}
+	if _, err := decodeValue(t, nestedArrays(65, "")); err == nil {
+		t.Error("expected an error for 65 levels")
+	}
+}
+
 // TestValueDepthIgnoresSiblings pins down that arrays next to each other don't add up.
 func TestValueDepthIgnoresSiblings(t *testing.T) {
 	sibling := `<a xsi:type="ns1:ArrayOfAnyType">` + intElement + `</a>`
