@@ -479,6 +479,36 @@ func TestValuesThatAreNoNumbersAreSentAsIntegersUnchecked(t *testing.T) {
 	r.checkSent(t, TValue{Type: "ArrayOfInt", Value: []bool{false, true}}, "true")
 }
 
+// TestGoDurationIsSentAsXsdDuration pins down that a time.Duration declared as a duration is
+// sent in the lexical form of XML Schema, PnYnMnDTnHnMnS (p. 23, section 2.7.1), not in Go's.
+// A string is sent as given, and without a Value.Type a time.Duration has no type.
+func TestGoDurationIsSentAsXsdDuration(t *testing.T) {
+	discardLog(t)
+	r := newWriteRecorder(t)
+	for _, tc := range []struct {
+		value interface{}
+		want  string
+	}{
+		{time.Duration(0), "PT0S"},
+		{90 * time.Minute, "PT1H30M"},
+		{time.Hour, "PT1H"},
+		{time.Hour + time.Second, "PT1H1S"},
+		{10 * time.Second, "PT10S"},
+		{36 * time.Hour, "PT36H"},
+		{1500 * time.Millisecond, "PT1.5S"},
+		{time.Minute + 50*time.Millisecond, "PT1M0.05S"},
+		{time.Nanosecond, "PT0.000000001S"},
+		{-2 * time.Second, "-PT2S"},
+		{-90*time.Minute - 500*time.Millisecond, "-PT1H30M0.5S"},
+		{time.Duration(math.MaxInt64), "PT2562047H47M16.854775807S"},
+		{time.Duration(math.MinInt64), "-PT2562047H47M16.854775808S"},
+		{"P1DT2H", "P1DT2H"},
+	} {
+		r.checkSent(t, TValue{Type: "duration", Value: tc.value}, tc.want)
+	}
+	r.checkSent(t, TValue{Value: time.Second}, "")
+}
+
 // TestSliceOfANamedByteTypeIsNoByteSlice pins down that only the elements' own type byte makes
 // a slice base64Binary: like every other slice of a named type, one of a named byte type has no
 // type that could be inferred.

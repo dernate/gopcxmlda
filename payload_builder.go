@@ -436,7 +436,8 @@ func formatXsdScalar(typ string, value interface{}) (string, error) {
 // formatXsdText is formatXsdScalar without the check of the result.
 // fmt's %v is right for most types but not for these: time.Time would come out as
 // "2006-01-02 15:04:05 +0000 UTC" instead of an xsd:dateTime, xsd:date or xsd:time,
-// infinities as "+Inf" instead of "INF", and a []byte (base64Binary) as a list of numbers.
+// infinities as "+Inf" instead of "INF", a time.Duration sent as a duration as "1h30m0s"
+// instead of "PT1H30M", and a []byte (base64Binary) as a list of numbers.
 func formatXsdText(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
@@ -446,6 +447,9 @@ func formatXsdText(typ string, value interface{}) (string, error) {
 	case float64:
 		return formatXsdFloat(typ, v, 64)
 	default:
+		if d, ok := value.(time.Duration); ok && typ == "duration" {
+			return formatXsdDuration(d), nil
+		}
 		if data, ok := asBytes(value); ok {
 			return base64.StdEncoding.EncodeToString(data), nil
 		}
@@ -483,6 +487,29 @@ func formatXsdTime(typ string, t time.Time) (string, error) {
 		return t.Format("2006-01-02Z07:00"), nil
 	}
 	return t.Format(time.RFC3339Nano), nil
+}
+
+// formatXsdDuration renders d as an xsd:duration in hours, minutes and seconds, without those
+// that are zero.
+func formatXsdDuration(d time.Duration) string {
+	sign, rest := "", uint64(d)
+	if d < 0 {
+		sign, rest = "-", -rest // unsigned, as -d overflows for math.MinInt64
+	}
+	hours, rest := rest/uint64(time.Hour), rest%uint64(time.Hour)
+	minutes, rest := rest/uint64(time.Minute), rest%uint64(time.Minute)
+	text := sign + "PT"
+	if hours > 0 {
+		text += fmt.Sprintf("%dH", hours)
+	}
+	if minutes > 0 {
+		text += fmt.Sprintf("%dM", minutes)
+	}
+	if rest > 0 || d == 0 {
+		seconds := fmt.Sprintf("%d.%09d", rest/uint64(time.Second), rest%uint64(time.Second))
+		text += strings.TrimSuffix(strings.TrimRight(seconds, "0"), ".") + "S"
+	}
+	return text
 }
 
 func isWhole(f float64) bool {

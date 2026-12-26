@@ -337,6 +337,7 @@ does, such as the historical local mean time +00:53:28, is therefore sent as the
 in UTC. A `date` is no instant: it keeps its day, with the offset cut to minutes. `Write`
 returns an error without contacting the server for a zone offset beyond 14 hours in either
 direction and, except for a `time`, which has no year, for a year outside 0 to 9999.
+A `time.Duration` with `Type: "duration"` is sent as an `xsd:duration`, e.g. `PT1H30M`.
 
 A string value, like every other text, has to be one XML can carry, see
 [Text in requests](#text-in-requests).
