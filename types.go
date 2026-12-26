@@ -208,8 +208,8 @@ type TItem struct {
 //
 // Value is nil if the response has no <Value> element for the item, if the server sent a
 // null value (xsi:nil="true"), e.g. for a write-only item (E_WRITEONLY) or for a
-// subscribed item that has no value yet, or if it sent an empty number or boolean for an
-// item or property that failed (see below). Type and Namespace are then only set if the
+// subscribed item that has no value yet, or if it sent an empty value for an item or
+// property that failed (see below). Type and Namespace are then only set if the
 // server named a type. Null elements of an ArrayOfAnyType are nil too.
 //
 // An empty number or boolean, without xsi:nil, is a decoding error, also as an element of
@@ -217,10 +217,11 @@ type TItem struct {
 // this includes an empty one marked xsi:nil, except in ArrayOfString, where it is "".
 //
 // The exception is an item or property whose own ResultID is an error code (see
-// ItemResult.Failed): there an empty number or boolean is no value, i.e. nil, and the
-// response is returned along with the *OpcResponseError for that code. This only applies
-// to a single value, not to the elements of an array, and only to empty content (at most
-// whitespace), not to text that is no number.
+// ItemResult.Failed): there an empty number, boolean, dateTime, date or time and an empty
+// <Value> without a type are no value, i.e. nil, and the response is returned along with
+// the *OpcResponseError for that code. This only applies to a single value, not to the
+// elements of an array, and only to empty content (at most whitespace), not to invalid
+// content. Without such a ResultID all of these are decoding errors.
 //
 // Any other value that can't be decoded discards the whole response, also that of Write,
 // Subscribe and SubscriptionPolledRefresh, where the server has already acted by then: the
