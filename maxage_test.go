@@ -1,6 +1,7 @@
 package gopcxmlda
 
 import (
+	"context"
 	"math"
 	"strconv"
 	"strings"
@@ -217,6 +218,10 @@ func TestParseMaxAgeOptionAcceptedTypes(t *testing.T) {
 		{"pointer", MaxAgeMillis(500), MaxAgeMillis(500)},
 		{"nil pointer", (*int)(nil), nil},
 		{"upper bound", math.MaxInt32, MaxAgeMillis(math.MaxInt32)},
+		{"upper bound as uint64", uint64(math.MaxInt32), MaxAgeMillis(math.MaxInt32)},
+		{"upper bound as float64", float64(math.MaxInt32), MaxAgeMillis(math.MaxInt32)},
+		{"upper bound as string", "2147483647", MaxAgeMillis(math.MaxInt32)},
+		{"duration with a fraction of a millisecond", 1500 * time.Microsecond, MaxAgeMillis(1)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -245,6 +250,21 @@ func TestParseMaxAgeOptionRejectedValues(t *testing.T) {
 		{"negative duration", -time.Second},
 		{"above xs:int", int64(math.MaxInt32) + 1},
 		{"uint above xs:int", uint64(math.MaxInt32) + 1},
+		{"negative int8", int8(-1)},
+		{"negative int16", int16(-1)},
+		{"negative int32", int32(-1)},
+		{"negative pointer", MaxAgeMillis(-1)},
+		{"uint32 above xs:int", uint32(math.MaxInt32) + 1},
+		{"uint of Go's own size above xs:int", uint(math.MaxInt32) + 1},
+		{"negative float32", float32(-1)},
+		{"float64 above xs:int", float64(math.MaxInt32) + 1},
+		{"negative infinity", math.Inf(-1)},
+		{"negative string", "-1"},
+		{"string above xs:int", "2147483648"},
+		// The doc comment of MaxAgeOption accepts a decimal string.
+		{"hexadecimal string", "0x10"},
+		{"string with digit separators", "1_000"},
+		{"empty string", ""},
 		{"non-numeric string", "soon"},
 		{"NaN", math.NaN()},
 		{"infinity", math.Inf(1)},
@@ -269,5 +289,19 @@ func TestMaxAgeHelpersReturnIndependentPointers(t *testing.T) {
 	}
 	if *MaxAgeDevice() != 0 {
 		t.Fatal("expected MaxAgeDevice to request a device read (MaxAge 0)")
+	}
+}
+
+// TestReadAcceptsTheLargestItemMaxAge checks that math.MaxInt32, the largest value that the
+// doc comment of TItem.MaxAge allows, is sent.
+func TestReadAcceptsTheLargestItemMaxAge(t *testing.T) {
+	s, request := requestServer(t)
+	crh, cih := "", []string(nil)
+	if _, err := s.Read(context.Background(), []TItem{{ItemName: "Item1", MaxAge: MaxAgeMillis(math.MaxInt32)}},
+		&crh, &cih, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(t).Children[1].Children[0].Attrs["MaxAge"]; got != "2147483647" {
+		t.Errorf("expected MaxAge 2147483647 on the item, got %q", got)
 	}
 }

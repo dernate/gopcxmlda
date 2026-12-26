@@ -1153,3 +1153,89 @@ func TestXsiTypeIgnoresSurroundingWhitespace(t *testing.T) {
 		})
 	}
 }
+
+// TestXsiAttributesTakePrecedence checks which of several attributes called type or nil
+// counts: the one in the xsi namespace, wherever it stands. The other one is a vendor's own
+// and must not decide how a value is read, or whether there is one.
+func TestXsiAttributesTakePrecedence(t *testing.T) {
+	five := TValue{Type: "int", Namespace: "xsd", Value: 5}
+	null := TValue{Type: "int", Namespace: "xsd"}
+	for attrs, want := range map[string]TValue{
+		`type="xsd:string" xsi:type="xsd:int"`:                five,
+		`xsi:type="xsd:int" type="xsd:string"`:                five,
+		`xsi:type="xsd:int" nil="true" xsi:nil="false"`:       five,
+		`xsi:type="xsd:int" xsi:nil="false" nil="true"`:       five,
+		`xsi:type="xsd:int" nil="false" xsi:nil="true"`:       null,
+		`xsi:type="xsd:int" xsi:nil="true" nil="false"`:       null,
+		`xsi:type="xsd:int" ns1:nil="false" xsi:nil=" 1&#9;"`: null,
+	} {
+		v, err := decodeValue(t, `<Value `+valueNamespaces+` `+attrs+`>5</Value>`)
+		if err != nil || !reflect.DeepEqual(v, want) {
+			t.Errorf("%s: expected %#v, got %#v, %v", attrs, want, v, err)
+		}
+	}
+}
+
+// TestNullValueReplacesAnEarlierOne checks that a null value leaves nothing behind of what a
+// TValue held before, e.g. if a caller decodes into the same one again.
+func TestNullValueReplacesAnEarlierOne(t *testing.T) {
+	for attrs, want := range map[string]TValue{
+		`xsi:nil="true"`:                       {},
+		`xsi:nil="true" xsi:type="xsd:double"`: {Type: "double", Namespace: "xsd"},
+	} {
+		v := TValue{Type: "int", Namespace: "ns1", Value: 5}
+		err := xml.Unmarshal([]byte(`<Value `+valueNamespaces+` `+attrs+`/>`), &v)
+		if err != nil || !reflect.DeepEqual(v, want) {
+			t.Errorf("%s: expected %#v, got %#v, %v", attrs, want, v, err)
+		}
+	}
+}
+
+// TestValueRejectsMalformedXsiType checks that an xsi:type that is no QName is an error,
+// also on a null value, whose type is otherwise not checked.
+func TestValueRejectsMalformedXsiType(t *testing.T) {
+	for _, xsiType := range []string{"", ":", "xsd:", "a:b:c", "xsd:int:"} {
+		for _, isNil := range []string{"", ` xsi:nil="true"`} {
+			v, err := decodeValue(t, `<Value `+valueNamespaces+isNil+` xsi:type="`+xsiType+`"/>`)
+			if err == nil || !strings.Contains(err.Error(), "xsi:type") {
+				t.Errorf("xsi:type=%q%s: expected an error about the xsi:type, got %#v, %v", xsiType, isNil, v, err)
+			}
+		}
+	}
+	if _, err := decodeValue(t, `<Value>5</Value>`); err == nil || !strings.Contains(err.Error(), "xsi:type") {
+		t.Errorf("expected an error about the missing xsi:type, got: %v", err)
+	}
+}
+
+// TestArrayRejectsInvalidDateTimeElement checks that an element that is no xsd:dateTime
+// fails the array instead of becoming the zero time. TestValueRejectsGarbageNumbers has the
+// other types whose elements can be invalid.
+func TestArrayRejectsInvalidDateTimeElement(t *testing.T) {
+	for _, element := range []string{"yesterday", ""} {
+		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:ArrayOfDateTime">`+
+			`<dateTime>2026-09-25T12:00:00Z</dateTime><dateTime>`+element+`</dateTime></Value>`)
+		if err == nil || !strings.Contains(err.Error(), strconv.Quote(element)) {
+			t.Errorf("%q: expected an error quoting the element, got %#v, %v", element, v.Value, err)
+		}
+	}
+}
+
+// TestDateTimeAndBinaryValuesIgnoreWhitespace checks the whitespace that XML Schema Part 2
+// takes away before it looks at a date, a time or a dateTime (whiteSpace is "collapse"), and
+// that it allows anywhere in a base64Binary, e.g. for line breaks.
+func TestDateTimeAndBinaryValuesIgnoreWhitespace(t *testing.T) {
+	for _, tc := range []struct {
+		typ, text string
+		want      interface{}
+	}{
+		{"dateTime", "\n\t 2026-09-25T12:00:00Z \n", time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)},
+		{"date", "\n\t 2026-09-25 \n", time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)},
+		{"time", "\n\t 12:30:00 \n", time.Date(0, 1, 1, 12, 30, 0, 0, time.UTC)},
+		{"base64Binary", "\n\tAQ ID\t\n\tBA==&#13;\n", []byte{1, 2, 3, 4}},
+	} {
+		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:`+tc.typ+`">`+tc.text+`</Value>`)
+		if err != nil || !reflect.DeepEqual(v.Value, tc.want) && !isEqualTime(v.Value, tc.want) {
+			t.Errorf("%s: expected %v, got %#v, %v", tc.typ, tc.want, v.Value, err)
+		}
+	}
+}
