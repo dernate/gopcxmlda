@@ -570,6 +570,12 @@ error next to a usable response, e.g. for an item that lacks an optional propert
 item too, unless `ReturnValuesOnReply` is false, see [Write](#write). Use `errors.As` to tell
 it from a failed call.
 
+An item gets the text of the first `<Errors>` element whose `ID` is the same as its `ResultID`,
+prefix included and surrounding whitespace ignored. Only if there is none, it gets that of the
+first one with the same local name, because some servers use another prefix on every element.
+`OpcErrors.TextFor` follows the same rule. So a vendor's `v:E_RANGE` is not given the text of a
+`da:E_RANGE` as long as the server sent one for it.
+
 Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or `S_DATAQUEUEOVERFLOW`, with which
 the response is usable, produce no error: look for them in `ItemResults()`. If the response
 has both, the error lists both, and `ItemResult.Failed()` tells them apart.
@@ -619,7 +625,10 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`. An empty
   whitespace) and are not validated. No namespace prefix is resolved, neither in a `QName`
   value nor in `xsi:type`: the latter's prefix is kept in `TValue.Namespace`, declared or
   not, and the type is chosen by the local name alone. `SameResultID` and
-  `ItemResult.Failed` compare local names only, too.
+  `ItemResult.Failed` look at local names only, too. The text of a `ResultID` is chosen by the
+  prefix as sent and then by the local name (see [Errors](#errors)), not by the namespace: two
+  prefixes for one namespace match by the local name, and one prefix bound to two namespaces in
+  different elements can't be told apart.
 - A null element (`xsi:nil="true"`) is `""` in an `ArrayOfString` and `nil` in an
   `ArrayOfAnyType`; in numeric, boolean and `dateTime` arrays it is an error.
 - The known types are those listed in the documentation of `TValue`. Any other one, e.g.
