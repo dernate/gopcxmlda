@@ -22,8 +22,10 @@ type Server struct {
 	// The Client created if Client is nil follows no redirect: a redirect response is
 	// returned as an error naming its target. A Client set by the caller is used as it
 	// is, so the caller is then responsible for its redirect policy (CheckRedirect).
-	// net/http's default follows redirects, and on 307 and 308 sends the whole request -
-	// including the values of a Write - to the address the response names.
+	// net/http's default follows redirects: on 307 and 308 it sends the whole request -
+	// including the values of a Write - to the address the response names. On 301, 302 and
+	// 303 it repeats the request there as a GET without a body, so a Write is not executed
+	// but can still look answered.
 
 	// ContentType overrides the HTTP Content-Type header of every request. Leave it
 	// empty to send DefaultContentType (text/xml; charset=utf-8), which is what OPC
@@ -33,9 +35,13 @@ type Server struct {
 	ContentType string
 
 	// MaxResponseBytes limits the size of a response body, counted after decompression.
-	// A longer response is an error and nothing of it is decoded, so that a server can't
-	// exhaust the memory of the calling process. Zero or negative means
-	// DefaultMaxResponseBytes. Use errors.As with an *http.MaxBytesError to detect the error.
+	// A longer response is an error and nothing of it is decoded; use errors.As with an
+	// *http.MaxBytesError to detect it. Zero or negative means DefaultMaxResponseBytes.
+	//
+	// The limit bounds the bytes read, not the memory used: decoding needs roughly 5 times
+	// the size of an ordinary Read response at its peak, but up to about 100 times that of
+	// one built for the purpose, which is gigabytes at the default. If the process has to
+	// stay within a memory budget, set the limit to about a hundredth of it.
 	MaxResponseBytes int64
 
 	mu sync.Mutex // guards lazy initialization of Client/Timeout in send()

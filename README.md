@@ -56,8 +56,10 @@ s := gopcxmlda.Server{
 ### Redirects
 Redirects are not followed: if the server answers with one, the call returns an error that
 names the target, so that you can set `Url` to it (e.g. from `http` to `https`). If you set
-`Server.Client` yourself, it is used as it is. The default of `net/http` follows redirects;
-set `CheckRedirect` to prevent that:
+`Server.Client` yourself, it is used as it is. The default of `net/http` follows redirects:
+on 307 and 308 it sends the whole request to the new address, on 301, 302 and 303 only a
+`GET` without a body, so that a `Write` is not executed but can still look answered. Set
+`CheckRedirect` to prevent that:
 
 ```go
 s := gopcxmlda.Server{
@@ -72,10 +74,26 @@ s := gopcxmlda.Server{
 }
 ```
 
+Only 301, 302, 303, 307 and 308 count as redirects. Any other 3xx status (300, 304, 305,
+306, ...) is treated like every status other than 200: the call returns an error, along
+with whatever the body decodes to.
+
 ### Response size
 A response may have at most 32 MiB (`gopcxmlda.DefaultMaxResponseBytes`), counted after
 decompression. A larger one is an error, and nothing of it is decoded. Set
-`Server.MaxResponseBytes` to change the limit, e.g. for very large `Browse` results.
+`Server.MaxResponseBytes` to change the limit, e.g. for very large `Browse` results. To
+detect the error, use `errors.As` with an `*http.MaxBytesError`.
+
+The limit bounds the bytes read, not the memory used, which is a multiple of the response
+size. Rough factors, measured with responses of 1 to 4 MiB:
+
+| Response | Peak while decoding | Decoded result |
+|---|---|---|
+| ordinary `Read` | 5 times | 2 times |
+| made of empty `<Items/>` elements (the worst found) | 75 to 100 times | 30 times |
+
+So at the default limit a hostile response can still demand gigabytes. If the process has
+to stay within a memory budget, set `MaxResponseBytes` to about a hundredth of it.
 
 ### GetStatus
 ```go
@@ -202,12 +220,9 @@ properties, err := s.GetProperties(context.Background(), items, propertyOptions,
   [Redirects](#redirects).
 - **Responses:** limited in size (`Server.MaxResponseBytes`, see
   [Response size](#response-size)), and a value may nest at most 64 levels deep. A
-  response beyond either limit is discarded with an error. `MaxResponseBytes` bounds the
-  bytes read, not the memory used: decoding needs a multiple of the response size. As a
-  rough measure, the decoded result takes about twice the size of an ordinary `Read`
-  response, but over 30 times that of one made of empty items, and decoding allocates
-  about 10 and 200 times the size in total. Set a lower limit in a process with little
-  memory.
+  response beyond either limit is discarded with an error. The size limit doesn't bound the
+  memory used: at the default, a hostile response can still demand gigabytes. Set a lower
+  limit if the process has a memory budget.
 - **Your own `Server.Client`:** it brings its own redirect policy, TLS configuration and
   timeouts. The library changes none of them, and `Server.Timeout` has no effect on it.
   The limits on responses still apply.

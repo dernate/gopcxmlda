@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -103,6 +104,11 @@ func redirectError(resp *http.Response) error {
 	status, location := shorten(resp.Status), shorten(resp.Header.Get("Location"))
 	if location == "" {
 		return fmt.Errorf("unexpected response status: %s: the server answered with a redirect without a Location; redirects are not followed", status)
+	}
+	// A relative target is not resolved: that could copy credentials from Server.Url into
+	// the error.
+	if target, err := url.Parse(resp.Header.Get("Location")); err == nil && !target.IsAbs() {
+		return fmt.Errorf("unexpected response status: %s: the server answered with a redirect to %q (relative to the request URL), which was not followed; set Server.Url to the full address if it is the right one", status, location)
 	}
 	return fmt.Errorf("unexpected response status: %s: the server answered with a redirect to %q, which was not followed; set Server.Url to that address if it is the right one", status, location)
 }
