@@ -344,8 +344,9 @@ a `*big.Int`), a slice for a type other than `ArrayOf...` (except a `[]byte` for
 `base64Binary`), or a single value for an `ArrayOf...` type. Own text forms count for single
 values only: array elements must be of the basic Go types or `time.Time`, not named types (a
 `[]*big.Int` as `ArrayOfDecimal` fails with "unknown type"; in an `ArrayOfAnyType` an element
-may also be a slice), and a slice type with a `String` method, such as `net.IP`, counts as a
-slice, so it is rejected for a scalar type.
+may also be a slice), and a slice type with a `String` method counts as a slice, so it is
+rejected for a scalar type. A named type of `[]byte`, such as `json.RawMessage` or `net.IP`,
+is treated like a `[]byte`: it is sent as `base64Binary`, not as its text.
 
 To write values of different types as one array, set `Type: "ArrayOfAnyType"` with a
 `[]interface{}`. Each element is sent in the type inferred from its Go type; an element
