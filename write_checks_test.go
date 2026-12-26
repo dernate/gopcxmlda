@@ -2,8 +2,10 @@ package gopcxmlda
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"math/big"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +247,40 @@ func TestWriteNumbersThatDoNotFitTheirType(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestNamedByteSliceIsSentAsBase64Binary pins down that a named type of []byte is sent like a
+// []byte: OPC XML-DA has no ArrayOfUnsignedByte (p. 25, section 2.7.3).
+func TestNamedByteSliceIsSentAsBase64Binary(t *testing.T) {
+	type raw []byte
+	r := newWriteRecorder(t)
+	var values, want []TValue
+	for _, value := range []interface{}{raw{0, 255}, json.RawMessage{0, 255}, net.IP{0, 255}} {
+		values = append(values, TValue{Value: value}, TValue{Type: "base64Binary", Value: value},
+			TValue{Type: "ArrayOfAnyType", Value: []interface{}{value}})
+		single := TValue{Type: "base64Binary", Value: []byte{0, 255}}
+		want = append(want, single, single, TValue{Type: "ArrayOfAnyType", Value: []interface{}{[]byte{0, 255}}})
+	}
+	values = append(values, TValue{Value: raw(nil)}, TValue{Value: raw{}})
+	want = append(want, TValue{Type: "base64Binary", Value: []byte{}}, TValue{Type: "base64Binary", Value: []byte{}})
+	r.checkRead(t, values, want)
+
+	// As with a []byte, another type set by the caller still applies.
+	r.checkSent(t, TValue{Type: "ArrayOfByte", Value: raw{1, 2}}, "2")
+	r.checkSent(t, TValue{Type: "string", Value: net.IP{192, 0, 2, 1}}, "")
+}
+
+// TestNamedSlicesOfOtherElements pins down how other named slices and arrays are inferred: a
+// slice by the type of its elements, like an unnamed one, an array not at all.
+func TestNamedSlicesOfOtherElements(t *testing.T) {
+	discardLog(t)
+	type ints []int
+	type four [4]byte
+	r := newWriteRecorder(t)
+	r.checkRead(t, []TValue{{Value: ints{1, 2}}, {Value: ints{}}},
+		[]TValue{{Type: "ArrayOfInt", Value: []interface{}{1, 2}}, {Type: "ArrayOfInt", Value: []interface{}(nil)}})
+	for _, value := range []interface{}{four{}, [4]byte{}, [2]int{}} {
+		r.checkSent(t, TValue{Value: value}, "")
 	}
 }

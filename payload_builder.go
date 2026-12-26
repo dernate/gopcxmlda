@@ -431,9 +431,10 @@ func formatXsdText(typ string, value interface{}) (string, error) {
 		return formatXsdFloat(typ, float64(v), 32)
 	case float64:
 		return formatXsdFloat(typ, v, 64)
-	case []byte:
-		return base64.StdEncoding.EncodeToString(v), nil
 	default:
+		if data, ok := asBytes(value); ok {
+			return base64.StdEncoding.EncodeToString(data), nil
+		}
 		return fmt.Sprintf("%v", value), nil
 	}
 }

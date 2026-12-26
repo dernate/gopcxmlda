@@ -719,8 +719,8 @@ func valueIsArrayOrSlice(value interface{}) bool {
 //
 // The inferred types of Go integers are: int8 byte, uint8 unsignedByte, int16 short,
 // uint16 unsignedShort, int and int32 int, uint and uint32 unsignedInt, int64 long, uint64
-// unsignedLong; a slice gets the matching ArrayOf* type, except []uint8, which is
-// base64Binary. int and unsignedInt are 32-bit, so an int or uint that needs more is an
+// unsignedLong; a slice gets the matching ArrayOf* type, except []uint8 and named
+// types of it, which are base64Binary. int and unsignedInt are 32-bit, so an int or uint that needs more is an
 // error: pass it as int64 or uint64.
 func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 	items = append([]TItem(nil), items...)
@@ -851,11 +851,12 @@ func checkNumberFits(typ string, value interface{}) error {
 // or for an array element. The acceptance of types with their own text form only takes
 // effect for a typ other than ArrayOf*: array elements must have a type that
 // getOpcXmlDaType knows, and a slice type with a String method, like net.IP, is a slice.
+// Only base64Binary takes a slice, a []byte or a named type of it.
 func checkScalarKind(typ string, value interface{}) error {
 	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array:
-		if _, ok := value.([]byte); ok && typ == "base64Binary" {
+		if _, ok := asBytes(value); ok && typ == "base64Binary" {
 			return nil
 		}
 	case reflect.Ptr, reflect.Map, reflect.Struct, reflect.Chan, reflect.Func, reflect.UnsafePointer:
@@ -877,13 +878,23 @@ func checkScalarKind(typ string, value interface{}) error {
 	return fmt.Errorf("a value of type %T can't be written as %s", value, typ)
 }
 
+// asBytes returns value as a []byte if it is one or of a named type of it, like
+// json.RawMessage.
+func asBytes(value interface{}) ([]byte, bool) {
+	rv := reflect.ValueOf(value)
+	if rv.Kind() != reflect.Slice || rv.Type().Elem() != reflect.TypeOf(byte(0)) {
+		return nil, false
+	}
+	return rv.Bytes(), true
+}
+
 func getOpcXmlDaType(value interface{}) (string, error) {
 	if value == nil {
 		return "", fmt.Errorf("Value.Value and its elements must not be nil - set them before calling Write, even if Value.Type is set")
 	}
 	// A []byte is sent as a single base64Binary value: the specification explicitly
 	// excludes ArrayOfUnsignedByte, as base64 is the more efficient encoding for bytes.
-	if _, ok := value.([]byte); ok {
+	if _, ok := asBytes(value); ok {
 		return "base64Binary", nil
 	}
 	var arrayType bool
