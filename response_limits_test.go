@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -110,6 +111,57 @@ func TestRedirectLocationForms(t *testing.T) {
 				t.Errorf("expected an error reporting the missing Location, got: %v", err)
 			}
 		})
+	}
+}
+
+// TestRelativeRedirectTargetIsCalledRelative pins down that the error doesn't present a
+// relative Location as something to put into Server.Url, and that it isn't resolved
+// either: that could copy credentials from Server.Url into the text.
+func TestRelativeRedirectTargetIsCalledRelative(t *testing.T) {
+	for location, relative := range map[string]bool{
+		"other/xmlda":                true,
+		"/other/xmlda":               true,
+		"//demo.invalid/xmlda":       true,
+		"?a=b":                       true,
+		"https://demo.invalid/xmlda": false,
+	} {
+		t.Run(location, func(t *testing.T) {
+			s := redirectingServer(t, http.StatusTemporaryRedirect, location)
+			s.Url.User = url.UserPassword("demo-user", "demo-password")
+			_, err := callWrite(s)
+			if err == nil {
+				t.Fatal("expected an error for a redirect")
+			}
+			want := fmt.Sprintf("redirect to %q, which was not followed; set Server.Url to that address if it is the right one", location)
+			if relative {
+				want = fmt.Sprintf("redirect to %q (relative to the request URL), which was not followed; set Server.Url to the full address if it is the right one", location)
+			}
+			if !strings.HasSuffix(err.Error(), want) {
+				t.Errorf("expected the error to end with %q, got: %v", want, err)
+			}
+			if strings.Contains(err.Error(), "demo-user") || strings.Contains(err.Error(), "demo-password") {
+				t.Errorf("expected no credentials in the error, got: %v", err)
+			}
+		})
+	}
+}
+
+// TestOtherStatusesAreOrdinaryErrors pins down that a 3xx status that is no redirect is
+// treated like any other status but 200: an error, along with what the body decodes to.
+func TestOtherStatusesAreOrdinaryErrors(t *testing.T) {
+	for _, status := range []int{300, 305, 306, 404, 500} {
+		written, err := callWrite(redirectingServer(t, status, "/other/xmlda"))
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "redirect") {
+			t.Errorf("%d: expected an error naming only the status, got: %v", status, err)
+		}
+		if len(written.Response.ItemList.Items) != 1 {
+			t.Errorf("%d: expected the decoded body along with the error, got %+v", status, written)
+		}
+	}
+	// A 304 has no body, so nothing is decoded.
+	written, err := callWrite(redirectingServer(t, http.StatusNotModified, ""))
+	if err == nil || !strings.Contains(err.Error(), "304") || !reflect.DeepEqual(written, TWrite{}) {
+		t.Errorf("304: expected an error and a zero result, got %+v, %v", written, err)
 	}
 }
 
