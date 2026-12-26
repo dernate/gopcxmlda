@@ -458,6 +458,13 @@ So keep the previous `ReplyTime` when a call failed or the reply carried none. P
 zero time on instead sends no `HoldTime`: the server then ignores `WaitTime` and answers at
 once, and the loop is no longer throttled.
 
+`ReplyTime` and `ReceiveTime` are returned as the server sent them, with the zone it named.
+Don't take them for the current time: servers have been seen that send them one or two
+hours off, apparently a local time marked as UTC, while the `Timestamp` of their items is
+right. As `TServerTime.ServerTime` the `ReplyTime` is still the right choice, since the
+server compares the `HoldTime` with the same clock. `UseClientTime` needs the two clocks to
+agree, so it can't be relied on with such a server.
+
 ### GetProperties
 ```go
 items := []gopcxmlda.TItem{
