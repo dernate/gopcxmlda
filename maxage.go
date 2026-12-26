@@ -19,7 +19,7 @@ import (
 // right place. The caller's map is never modified.
 //
 // Accepted values are any signed or unsigned integer type, a float with no fractional
-// part, a time.Duration (truncated to whole milliseconds), a *int (nil meaning "not
+// part, a time.Duration (truncated to whole milliseconds if in range), a *int (nil meaning "not
 // set"), or a decimal string. Values outside 0 to math.MaxInt32 are rejected, as are
 // values of any other type.
 const MaxAgeOption = "MaxAge"
@@ -110,6 +110,10 @@ func parseMaxAgeOption(raw interface{}) (*int, error) {
 		}
 		return maxAgeFromInt64(int64(*value), *value)
 	case time.Duration:
+		// Checked before it is truncated: -500µs is negative, but has 0 whole milliseconds.
+		if value < 0 || value > maxAgeLimit*time.Millisecond {
+			return nil, outOfRangeMaxAgeError(raw)
+		}
 		return maxAgeFromInt64(value.Milliseconds(), raw)
 	case int:
 		return maxAgeFromInt64(int64(value), raw)
