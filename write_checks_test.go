@@ -485,6 +485,7 @@ func TestValuesThatAreNoNumbersAreSentAsIntegersUnchecked(t *testing.T) {
 func TestGoDurationIsSentAsXsdDuration(t *testing.T) {
 	discardLog(t)
 	r := newWriteRecorder(t)
+	pointed := 90 * time.Minute
 	for _, tc := range []struct {
 		value interface{}
 		want  string
@@ -503,6 +504,8 @@ func TestGoDurationIsSentAsXsdDuration(t *testing.T) {
 		{time.Duration(math.MaxInt64), "PT2562047H47M16.854775807S"},
 		{time.Duration(math.MinInt64), "-PT2562047H47M16.854775808S"},
 		{"P1DT2H", "P1DT2H"},
+		{&pointed, "PT1H30M"},
+		{new(time.Duration), "PT0S"},
 	} {
 		r.checkSent(t, TValue{Type: "duration", Value: tc.value}, tc.want)
 	}

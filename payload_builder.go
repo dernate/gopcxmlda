@@ -462,8 +462,13 @@ func formatXsdText(typ string, value interface{}) (string, error) {
 	case float64:
 		return formatXsdFloat(typ, v, 64)
 	default:
-		if d, ok := value.(time.Duration); ok && typ == "duration" {
-			return formatXsdDuration(d), nil
+		if typ == "duration" {
+			if d, ok := value.(time.Duration); ok {
+				return formatXsdDuration(d), nil
+			}
+			if d, ok := value.(*time.Duration); ok && d != nil {
+				return formatXsdDuration(*d), nil
+			}
 		}
 		if data, ok := asBytes(value); ok {
 			return base64.StdEncoding.EncodeToString(data), nil

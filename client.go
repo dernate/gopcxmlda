@@ -337,7 +337,8 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // A time.Time is sent in its own zone, or in UTC if its zone offset is not a whole number of
 // minutes; a date then keeps its day, and its offset is cut to minutes. A zone offset beyond 14
 // hours is an error, as is a year outside 0 to 9999 unless it is sent as a time.
-// A time.Duration with the Value.Type "duration" is sent as an xsd:duration, e.g. "PT1H30M".
+// A time.Duration or *time.Duration with the Value.Type "duration" is sent as an xsd:duration,
+// e.g. "PT1H30M".
 //
 // Returns:
 // - (TWrite): The write result as a TWrite struct.
