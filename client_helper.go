@@ -8,12 +8,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
 // DefaultTimeout is used for a Server whose Timeout field is left at its zero value.
 const DefaultTimeout = 10 * time.Second
+
+// DefaultMaxResponseBytes is used for a Server whose MaxResponseBytes field is zero or
+// negative: 8 MiB. Decoding a response built for the purpose needs up to about 100 times its
+// size, so this keeps the memory used below about 1 GB.
+const DefaultMaxResponseBytes = 8 << 20
 
 // validate checks that the Server is usable before a request is built or sent.
 func (s *Server) validate() error {
@@ -39,6 +45,10 @@ func buildHeader(builder *strings.Builder, namespace string) string {
 // ensureClient lazily defaults Timeout and creates Client on first use, reusing it
 // (and its connection pool) on every subsequent call. Guarded by s.mu so concurrent
 // calls on the same *Server don't race on Client/Timeout.
+//
+// The client created here follows no redirect: a SOAP endpoint is a fixed address, and a
+// response must not be able to choose where a request - possibly a Write - is sent. A
+// Client set by the caller is used as it is.
 func (s *Server) ensureClient() *http.Client {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -46,7 +56,12 @@ func (s *Server) ensureClient() *http.Client {
 		s.Timeout = DefaultTimeout
 	}
 	if s.Client == nil {
-		s.Client = &http.Client{Timeout: s.Timeout}
+		s.Client = &http.Client{
+			Timeout: s.Timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	return s.Client
 }
@@ -60,6 +75,15 @@ func (s *Server) contentType() string {
 	return DefaultContentType
 }
 
+// maxResponseBytes returns the size limit of a response body: Server.MaxResponseBytes if
+// positive, otherwise DefaultMaxResponseBytes.
+func (s *Server) maxResponseBytes() int64 {
+	if s.MaxResponseBytes > 0 {
+		return s.MaxResponseBytes
+	}
+	return DefaultMaxResponseBytes
+}
+
 // quoteSOAPAction renders a soapAction URI as a SOAPAction header value. SOAP 1.1
 // (section 6.1.1) defines the value as a quoted string (SOAPAction: "URI"), which is
 // also what .NET and Java SOAP clients send; some strict servers compare the header
@@ -68,7 +92,31 @@ func quoteSOAPAction(actionURI string) string {
 	return `"` + actionURI + `"`
 }
 
+// redirectError returns the error for a response that is a redirect, or nil if resp is
+// something else. Its Location is server-controlled text and therefore quoted and, like
+// the status, shortened.
+func redirectError(resp *http.Response) error {
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+	default:
+		return nil
+	}
+	status, location := shorten(resp.Status), shorten(resp.Header.Get("Location"))
+	if location == "" {
+		return fmt.Errorf("unexpected response status: %s: the server answered with a redirect without a Location; redirects are not followed", status)
+	}
+	// A relative target is not resolved: that could copy credentials from Server.Url into
+	// the error.
+	if target, err := url.Parse(resp.Header.Get("Location")); err == nil && !target.IsAbs() {
+		return fmt.Errorf("unexpected response status: %s: the server answered with a redirect to %q (relative to the request URL), which was not followed; set Server.Url to the full address if it is the right one", status, location)
+	}
+	return fmt.Errorf("unexpected response status: %s: the server answered with a redirect to %q, which was not followed; set Server.Url to that address if it is the right one", status, location)
+}
+
 // send sends a payload to the server and returns the byte response and an error if any.
+// It reads at most Server.MaxResponseBytes of the response: the transport decompresses
+// gzip by itself, so the size on the wire says nothing about the size in memory.
 func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]byte, error) {
 	if err := s.validate(); err != nil {
 		return nil, err
@@ -97,12 +145,29 @@ func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]
 		}
 	}(resp.Body)
 
+	// The body of a redirect is not the answer to the request, whatever it contains.
+	if err := redirectError(resp); err != nil {
+		return nil, err
+	}
+
+	// The body of a 101 is the bare connection. Neither the client's timeout nor ctx ends
+	// a read on it, so it must not be read at all: the server could block the call forever.
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return nil, fmt.Errorf("unexpected response status: %s: the server answered with a switch to another protocol, which was not requested", shorten(resp.Status))
+	}
+
 	var errReturn error
 	if resp.StatusCode != http.StatusOK {
-		errReturn = errors.Join(errReturn, fmt.Errorf("unexpected response status: %s", resp.Status))
+		errReturn = errors.Join(errReturn, fmt.Errorf("unexpected response status: %s", shorten(resp.Status)))
 	}
-	respbody, err := io.ReadAll(resp.Body)
+	limit := s.maxResponseBytes()
+	respbody, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, limit))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			// %.0w wraps the error without its text, which speaks of a request body.
+			err = fmt.Errorf("gopcxmlda: the response is larger than the limit of %d bytes (Server.MaxResponseBytes)%.0w", limit, err)
+		}
 		return nil, errors.Join(errReturn, err)
 	}
 	return respbody, errReturn

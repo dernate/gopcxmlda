@@ -85,6 +85,21 @@ func (e OpcErrors) TextFor(resultID string) (string, bool) {
 	return "", false
 }
 
+// textsByLocalName maps the local name of every entry's ID to its text. Like TextFor, it
+// takes the first of several entries with the same local name, even if that one has no
+// text. Pairing many items with their texts must use it instead of TextFor: both numbers
+// are chosen by the server, so a search through all entries per item could take hours.
+func (e OpcErrors) textsByLocalName() map[string]string {
+	texts := make(map[string]string)
+	for _, entry := range e.Entries {
+		name := resultIDLocalName(entry.ID)
+		if _, exists := texts[name]; !exists {
+			texts[name] = entry.Text
+		}
+	}
+	return texts
+}
+
 // firstErrorCode returns the ID of the first <Errors> element that names an error code
 // rather than a success code, otherwise the ResultID of the first failed item, or "" if
 // there is neither. The items count on their own because a server leaves out <Errors> if
@@ -105,17 +120,17 @@ func firstErrorCode(errs OpcErrors, items []ItemResult) string {
 
 func itemResultsOf(items []TItem, errs OpcErrors) []ItemResult {
 	var results []ItemResult
+	texts := errs.textsByLocalName()
 	for _, item := range items {
 		if item.Error == "" {
 			continue
 		}
-		text, _ := errs.TextFor(item.Error)
 		results = append(results, ItemResult{
 			ItemName:         item.ItemName,
 			ItemPath:         item.ItemPath,
 			ClientItemHandle: item.ClientItemHandle,
 			ResultID:         item.Error,
-			Text:             text,
+			Text:             texts[resultIDLocalName(item.Error)],
 		})
 	}
 	return results
@@ -153,17 +168,17 @@ func (t TSubscriptionPolledRefresh) ItemResults() []ItemResult {
 // that carries a ResultID, paired with its text; see TRead.ItemResults.
 func (t TGetProperties) ItemResults() []ItemResult {
 	var results []ItemResult
+	texts := t.Response.Errors.textsByLocalName()
 	for _, list := range t.Response.PropertyList {
 		if list.ResultId != "" {
-			text, _ := t.Response.Errors.TextFor(list.ResultId)
 			results = append(results, ItemResult{
 				ItemName: list.ItemName,
 				ItemPath: list.ItemPath,
 				ResultID: list.ResultId,
-				Text:     text,
+				Text:     texts[resultIDLocalName(list.ResultId)],
 			})
 		}
-		results = append(results, propertyResultsOf(list.ItemName, list.ItemPath, list.Properties, t.Response.Errors)...)
+		results = append(results, propertyResultsOf(list.ItemName, list.ItemPath, list.Properties, texts)...)
 	}
 	return results
 }
@@ -172,25 +187,27 @@ func (t TGetProperties) ItemResults() []ItemResult {
 // ResultID, paired with its text; see TRead.ItemResults.
 func (t TBrowse) ItemResults() []ItemResult {
 	var results []ItemResult
+	texts := t.Response.Errors.textsByLocalName()
 	for _, element := range t.Response.Elements {
-		results = append(results, propertyResultsOf(element.ItemName, element.ItemPath, element.Properties, t.Response.Errors)...)
+		results = append(results, propertyResultsOf(element.ItemName, element.ItemPath, element.Properties, texts)...)
 	}
 	return results
 }
 
-func propertyResultsOf(itemName, itemPath string, properties []TProperties, errs OpcErrors) []ItemResult {
+// propertyResultsOf takes the texts as returned by textsByLocalName, because it is called
+// once per element or property list of a response.
+func propertyResultsOf(itemName, itemPath string, properties []TProperties, texts map[string]string) []ItemResult {
 	var results []ItemResult
 	for _, property := range properties {
 		if property.ResultId == "" {
 			continue
 		}
-		text, _ := errs.TextFor(property.ResultId)
 		results = append(results, ItemResult{
 			ItemName: itemName,
 			ItemPath: itemPath,
 			Property: property.Name,
 			ResultID: property.ResultId,
-			Text:     text,
+			Text:     texts[resultIDLocalName(property.ResultId)],
 		})
 	}
 	return results
