@@ -431,8 +431,9 @@ func TestReturnedErrorsAreLogged(t *testing.T) {
 			return err
 		},
 	}
-	unreachable, closed := newTestServer(t, func(http.ResponseWriter, *http.Request) {})
-	closed.Close()
+	// Not a closed server: one of the servers below could get its port.
+	unreachable := &Server{Url: &url.URL{Scheme: "http", Host: "opc.invalid"}}
+	unreachable.Client = &http.Client{Transport: refusingTransport{}}
 	for operation, call := range calls {
 		crh := "crh1"
 		fault := bodyServer(t, `<Fault><faultcode>E_FAIL</faultcode></Fault>`)
@@ -485,6 +486,13 @@ func TestReturnedErrorsAreLogged(t *testing.T) {
 	if got := logged.String(); err == nil || !strings.Contains(got, err.Error()) || !strings.Contains(got, "SubscriptionPolledRefresh:") {
 		t.Errorf("invalid handle: expected the operation and %q in the log, got %q", err, got)
 	}
+}
+
+// refusingTransport is a http.RoundTripper that never reaches a server.
+type refusingTransport struct{}
+
+func (refusingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection refused")
 }
 
 func TestNilServerAndUnknownActionAreRejected(t *testing.T) {
