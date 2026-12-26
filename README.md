@@ -316,9 +316,11 @@ is kept, except for the elements of an `ArrayOfAnyType`: only their Go values ar
 an error for `decimal` and the integer types, which have no such values. A `float32` or
 `float64` is sent as `decimal` in fixed-point notation; any other value has to come out as a
 plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named float
-type holding 1e6 is an error too. The last two are also errors for an integer type. A string
-may omit the digits before or after the point (`".5"`, `"5."`) and have surrounding
-whitespace; it is sent as given.
+type holding 1e6 is an error too. An integer type is just as strict with a `*big.Rat`, a
+`*big.Float` or a named float type: its text has to be an integer literal. That of a
+`*big.Rat` never is, not even of a whole one (`4/1`), nor is that of a whole `*big.Float`
+with an exponent (`1e+06`). A string may omit the digits before or after the point (`".5"`,
+`"5."`) and have surrounding whitespace; it is sent as given.
 
 A `time.Time` is sent as `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date
 or time of day, each with its zone. A zone offset in XML has no seconds. A time whose offset
