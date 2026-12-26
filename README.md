@@ -524,7 +524,9 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
   digit separators (`1_000`), hexadecimal floats (`0x1p4`) and `Infinity`, `inf` and `nan`
   in any letter case; `decimal` also takes exponents, `INF` and `NaN`, so it can be an
   infinity or NaN. Booleans may also be `True`, `TRUE`, `T`, `t`, `False`, `FALSE`, `F` or
-  `f`.
+  `f`. A `dateTime` or `time` may have a comma before the fraction of a second (`05:00:00,5`)
+  and an hour of one digit (`5:00:00`), because Go's `time.Parse` accepts both. This is not
+  made stricter on purpose: that could discard the responses of real servers.
 - A single value is not checked against the range of its declared type, only against that
   of the Go type: `byte` 128 is read as `int16(128)`, `unsignedByte` 256 as `uint16(256)`,
   `unsignedInt` 4294967296 as a `uint64` and, on 64-bit platforms, `int` 2147483648 as an

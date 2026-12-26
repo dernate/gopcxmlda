@@ -1353,3 +1353,33 @@ func TestDateTimeAndBinaryValuesIgnoreWhitespace(t *testing.T) {
 		}
 	}
 }
+
+// TestTimeFormsOfTimeParse pins down the two forms of a dateTime and time that XML Schema
+// doesn't allow, but time.Parse and therefore the decoder do, see "Limits and deliberate
+// choices" in the README: a comma before the fraction of a second, and an hour of one digit.
+// If this fails with a new Go version, time.Parse has changed.
+func TestTimeFormsOfTimeParse(t *testing.T) {
+	for _, tc := range []struct {
+		typ, text, strict string
+	}{
+		{"time", "05:00:00,5", "05:00:00.5"},
+		{"time", "05:00:00,25+02:00", "05:00:00.25+02:00"},
+		{"time", "5:00:00", "05:00:00"},
+		{"time", "5:00:00,5Z", "05:00:00.5Z"},
+		{"dateTime", "2026-09-25T05:00:00,5", "2026-09-25T05:00:00.5"},
+		{"dateTime", "2026-09-25T05:00:00,25+02:00", "2026-09-25T05:00:00.25+02:00"},
+		{"dateTime", "2026-09-25T5:00:00", "2026-09-25T05:00:00"},
+		{"dateTime", "2026-09-25T5:00:00Z", "2026-09-25T05:00:00Z"},
+	} {
+		start := `<Value ` + valueNamespaces + ` xsi:type="xsd:` + tc.typ + `">`
+		got, err := decodeValue(t, start+tc.text+`</Value>`)
+		want, strictErr := decodeValue(t, start+tc.strict+`</Value>`)
+		if err != nil || strictErr != nil {
+			t.Errorf("%s %q: %v, %v", tc.typ, tc.text, err, strictErr)
+			continue
+		}
+		if !reflect.DeepEqual(comparable(got.Value), comparable(want.Value)) {
+			t.Errorf("%s %q: expected %v, got %v", tc.typ, tc.text, want.Value, got.Value)
+		}
+	}
+}
