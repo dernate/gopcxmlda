@@ -9,19 +9,23 @@ import (
 	"time"
 )
 
-// requestOnlyFields returns the names of TItem's fields without an xml tag: those that
-// have no counterpart in a response.
+// requestOnlyFields returns the names of TItem's fields that are declared xml:"-": those
+// that have no counterpart in a response. A field without any xml tag would be filled from
+// an element of its name, so there must be none.
 func requestOnlyFields(t *testing.T) []string {
 	t.Helper()
 	var names []string
 	for typ, i := reflect.TypeOf(TItem{}), 0; i < typ.NumField(); i++ {
-		if typ.Field(i).Tag.Get("xml") == "" {
-			names = append(names, typ.Field(i).Name)
+		switch field := typ.Field(i); field.Tag.Get("xml") {
+		case "":
+			t.Fatalf("TItem.%s has no xml tag: a response could set it", field.Name)
+		case "-":
+			names = append(names, field.Name)
 		}
 	}
 	want := []string{"RequestedSamplingRate", "EnableBuffering", "DeadBand", "MaxAge"}
 	if !reflect.DeepEqual(names, want) {
-		t.Fatalf("expected the fields without xml tag to be %v, got %v", want, names)
+		t.Fatalf("expected the fields declared xml:\"-\" to be %v, got %v", want, names)
 	}
 	return names
 }

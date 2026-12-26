@@ -132,10 +132,11 @@ type TItem struct {
 	ValueTypeQualifier string `xml:"ValueTypeQualifier,attr"`
 
 	// Request-only fields, used solely by Subscribe(); ignored by Read()/Write() and
-	// never populated on a response.
-	RequestedSamplingRate uint
-	EnableBuffering       bool
-	DeadBand              float64
+	// never populated on a response: xml:"-" keeps encoding/xml from filling them from
+	// elements of the same name.
+	RequestedSamplingRate uint    `xml:"-"`
+	EnableBuffering       bool    `xml:"-"`
+	DeadBand              float64 `xml:"-"`
 
 	// MaxAge is a request-only field, used solely by Read(); it is ignored by
 	// Write()/Subscribe()/GetProperties() and never populated on a response. It maps to
@@ -152,7 +153,7 @@ type TItem struct {
 	// are 0 to math.MaxInt32 (the attribute is an xs:int); Read rejects anything else.
 	//
 	// Use MaxAgeMillis or MaxAgeDevice to construct the pointer.
-	MaxAge *int
+	MaxAge *int `xml:"-"`
 }
 
 // TValue represents the structure for the value of an item.
