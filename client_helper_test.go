@@ -3,14 +3,16 @@ package gopcxmlda
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 )
 
-func newTestServer(t *testing.T, handler http.HandlerFunc) (*Server, *httptest.Server) {
+func newTestServer(t testing.TB, handler http.HandlerFunc) (*Server, *httptest.Server) {
 	t.Helper()
 	ts := httptest.NewServer(handler)
 	u, err := url.Parse(ts.URL)
@@ -56,6 +58,80 @@ func TestSendDefaultsTimeoutAndReusesClient(t *testing.T) {
 	}
 	if s.Client != firstClient {
 		t.Fatal("expected the same *http.Client to be reused across requests")
+	}
+}
+
+// TestSuppliedClientIsUsed checks that a Client the caller sets is the one that sends the
+// requests, and that its Timeout replaces Server.Timeout, as the README says for a Client
+// with a Transport of its own.
+func TestSuppliedClientIsUsed(t *testing.T) {
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(soapEnvelope(`<GetStatusResponse/>`)))
+	})
+	defer ts.Close()
+	transport := &countingTransport{}
+	client := &http.Client{Transport: transport, Timeout: time.Minute}
+	s.Client, s.Timeout = client, time.Nanosecond
+
+	crh := ""
+	if _, err := s.GetStatus(context.Background(), &crh, ""); err != nil {
+		t.Fatal(err)
+	}
+	if transport.requests != 1 {
+		t.Errorf("expected the supplied Client to send the request, it sent %d", transport.requests)
+	}
+	// net/http leaves it to its caller to close the body, or the connection is lost.
+	if transport.closed != 1 {
+		t.Errorf("expected the response body to be closed once, got %d", transport.closed)
+	}
+	if s.Client != client || client.Timeout != time.Minute {
+		t.Errorf("expected the supplied Client to be left alone, got %+v", s.Client)
+	}
+}
+
+// countingTransport is a http.RoundTripper that counts the requests it sends and the
+// response bodies that are closed.
+type countingTransport struct{ requests, closed int }
+
+func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.requests++
+	response, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil {
+		response.Body = &countingBody{response.Body, &c.closed}
+	}
+	return response, err
+}
+
+type countingBody struct {
+	io.ReadCloser
+	closed *int
+}
+
+func (b *countingBody) Close() error {
+	*b.closed++
+	return b.ReadCloser.Close()
+}
+
+// TestCreatedClientTakesTheServerTimeout checks the Timeout of the Client that the first
+// request creates: Server.Timeout, or the 10 seconds the README names as default. That a
+// negative Timeout counts as none is a pin, nothing documents it.
+func TestCreatedClientTakesTheServerTimeout(t *testing.T) {
+	for _, tc := range []struct{ timeout, want time.Duration }{
+		{0, 10 * time.Second}, {-time.Second, 10 * time.Second}, {time.Minute, time.Minute},
+	} {
+		s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(soapEnvelope(`<GetStatusResponse/>`)))
+		})
+		s.Timeout = tc.timeout
+		crh := ""
+		_, err := s.GetStatus(context.Background(), &crh, "")
+		ts.Close()
+		if err != nil {
+			t.Fatalf("Timeout %v: %v", tc.timeout, err)
+		}
+		if s.Client == nil || s.Client.Timeout != tc.want {
+			t.Errorf("Timeout %v: expected a Client with the Timeout %v, got %+v", tc.timeout, tc.want, s.Client)
+		}
 	}
 }
 

@@ -66,6 +66,14 @@ If a server insists on a different media type, override it per server:
 s.ContentType = "application/soap+xml" // the value sent by versions before v1.3.0
 ```
 
+### Text in requests
+Everything is sent as XML, so all text you pass (item names and paths, handles, locale,
+option values, Browse filters and continuation point, property names, namespace and written
+values) has to be valid UTF-8 and may only contain characters XML 1.0 can carry: tab, LF,
+CR and everything from U+0020 on except surrogates, U+FFFE and U+FFFF. Otherwise the method
+returns an error and sends nothing, instead of sending U+FFFD in place of the character. A
+string with arbitrary bytes can be written as `[]byte`, which is sent as `base64Binary`.
+
 ### Redirects
 Redirects are not followed: if the server answers with one, the call returns an error that
 names the target, so that you can set `Url` to it (e.g. from `http` to `https`). If you set
@@ -85,7 +93,7 @@ s.Client = &http.Client{
 
 Only 301, 302, 303, 307 and 308 count as redirects. Any other 3xx status (300, 304, 305,
 306, ...) is treated like every status other than 200: the call returns an error, along
-with whatever the body decodes to.
+with the result if the body holds a usable response.
 
 ### Response size
 A response may have at most 8 MiB (`gopcxmlda.DefaultMaxResponseBytes`), counted after
@@ -112,6 +120,9 @@ if err != nil {
     log.Fatal(err)
 }
 fmt.Println(status.Response.Status.ProductVersion)
+// All locales and interface versions the server lists.
+fmt.Println(status.Response.Status.SupportedLocaleIDList)
+fmt.Println(status.Response.Status.SupportedInterfaceVersionList)
 ```
 
 ### Browse
@@ -124,7 +135,10 @@ options := gopcxmlda.TBrowseOptions{ItemName: "my/OPC/branch"} // itemPath stays
 var clientRequestHandle string
 for {
     browseResponse, err := s.Browse(context.Background(), "", &clientRequestHandle, "ns1", options)
-    if err != nil {
+    var opcErr *gopcxmlda.OpcResponseError
+    if errors.As(err, &opcErr) {
+        log.Print(err) // see Errors; the response is usable
+    } else if err != nil {
         log.Fatal(err)
     }
     for _, element := range browseResponse.Response.Elements {
@@ -155,7 +169,10 @@ options := map[string]interface{}{
 var clientRequestHandle string
 var clientItemHandles []string
 readResponse, err := s.Read(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", options)
-if err != nil {
+var opcErr *gopcxmlda.OpcResponseError
+if errors.As(err, &opcErr) {
+    log.Print(err) // some items failed; the others are in the response
+} else if err != nil {
     log.Fatal(err)
 }
 for _, item := range readResponse.Response.ItemList.Items {
@@ -164,22 +181,53 @@ for _, item := range readResponse.Response.ItemList.Items {
 ```
 
 An item's `Value.Value` is `nil` if the server returned no value for it or a null value
-(`xsi:nil="true"`), e.g. for a write-only item. Check for `nil` before using a type
-assertion that panics. The same applies to the values returned by `Subscribe`,
-`SubscriptionPolledRefresh`, `Browse` and `GetProperties`.
+(`xsi:nil="true"`), e.g. for a write-only item, and in the case of a failed item described
+below. Check for `nil` before using a type assertion that panics. The same applies to the
+values returned by `Subscribe`, `SubscriptionPolledRefresh`, `Browse` and `GetProperties`.
+
+A number or boolean that the server sends empty without `xsi:nil="true"` is not read as 0
+or `false`: the call returns an error and nothing of the response. The same holds for an
+empty element of a numeric or boolean array, even one marked `xsi:nil`.
+
+The exception is an item, or a property in `Browse` and `GetProperties`, whose own
+`ResultID` is an error code (see [Errors](#errors)). The server has then already said that
+there may be no useful value, so an empty number, boolean, `dateTime`, `date` or `time` and
+an empty `<Value/>` without `xsi:type` give a `nil` value: the response is kept and returned
+along with the `*OpcResponseError`. The exception does not extend to empty elements of an
+array, or to content that isn't empty but invalid. Without an error code, an empty
+`dateTime`, `date` or `time` and a `<Value/>` without `xsi:type` can't be decoded either.
+
+Any other value that can't be decoded, for whatever reason, discards the whole response.
+This applies to `Write`, `Subscribe` and `SubscriptionPolledRefresh` as well, where the
+server has already acted by then: the values are written, the subscription is created
+(its `ServerSubHandle` is lost with the response), or the changes are delivered.
 
 #### Request options
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
-verbatim, without validation, as attributes of the request's `<Options>` element (except
-`Read`'s `"MaxAge"`, see below). The attributes the specification defines there are
+verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`,
+see below). XML whitespace around a key is trimmed; a key that is empty then is left out,
+and two keys that are equal then are an error. A key has to be an XML name (no space, quote
+or `<` within it, for example), and values follow [Text in requests](#text-in-requests); which attribute a key names is not checked.
+The attributes the specification defines there are
 `ReturnErrorText`, `ReturnDiagnosticInfo`, `ReturnItemTime`, `ReturnItemPath`,
 `ReturnItemName`, `RequestDeadline`, `ClientRequestHandle` and `LocaleID`; names are
 case-sensitive. Other keys, e.g. `WaitTime` or `ReturnValuesOnReply`, do not set the
 request attribute of that name. The `ClientRequestHandle` argument replaces a key of that
-name, and `Read` and `Write` also replace a `"LocaleID"` key with `Server.LocaleID`.
+name.
+
+`Server.LocaleID` is sent with every request that can carry a locale (all but
+`SubscriptionCancel`), so that texts come in that language. If it is empty, no `LocaleID`
+is sent and the server uses its default locale. A `"LocaleID"` key in the options map
+takes precedence; an empty string there is sent as it is and asks for the invariant
+(culture-insensitive) locale, which a server may or may not support. Only `Read`, `Write`,
+`Subscribe` and `SubscriptionPolledRefresh` take an options map, so `GetStatus`, `Browse`
+and `GetProperties` can't ask for the invariant locale.
 
 A `RequestDeadline` may be passed as a `time.Time`; it is sent as an
 `xsd:dateTime` in UTC.
+
+With `"ReturnDiagnosticInfo": true` the server is asked for verbose, server-specific
+diagnostic information, which each returned item carries in `TItem.DiagnosticInfo`.
 
 #### Data freshness (MaxAge)
 A server may answer a `Read` from its cache. `MaxAge` is the mechanism the specification
@@ -210,7 +258,10 @@ options := map[string]interface{}{
 var clientRequestHandle string
 var clientItemHandles []string
 readResponse, err := s.Read(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", options)
-if err != nil {
+var opcErr *gopcxmlda.OpcResponseError
+if errors.As(err, &opcErr) {
+    log.Print(err) // some items failed; the others are in the response
+} else if err != nil {
     log.Fatal(err)
 }
 fmt.Println(readResponse.ItemResults())
@@ -264,6 +315,20 @@ or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent 
 `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
 with its zone.
 
+A string value, like every other text, has to be one XML can carry, see
+[Text in requests](#text-in-requests).
+
+A number outside the range of its integer type makes `Write` return an error without
+contacting the server, be it a single value or an array element and whether the type is
+inferred or set: `byte` is -128 to 127, `unsignedByte` 0 to 255, `short`, `int` and `long`
+are the signed 16-, 32- and 64-bit integers, `unsignedShort`, `unsignedInt` and
+`unsignedLong` the unsigned ones. Go's `int` and `uint` are inferred as `int` and
+`unsignedInt`, which are 32-bit; pass larger values as `int64` or `uint64`, which are sent
+as `long` and `unsignedLong`. Strings are sent as given and their range is not checked.
+There is no `ArrayOfUnsignedByte` in OPC XML-DA, which carries bytes as `base64Binary`
+(section 2.7.1), so the library doesn't know it as an array type: a `[]int{300}` with that
+`Type` is sent under that name with `int` elements, checked against the range of `int` only.
+
 `Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
 without contacting the server if the value can't be sent as that type at all: a pointer,
 map, struct, channel or function (unless it is a `time.Time` or has its own text form, like
@@ -295,22 +360,19 @@ var clientRequestHandle string
 var clientItemHandles []string
 subscriptionPingRate := uint(5000) // milliseconds
 subscribeResponse, err := s.Subscribe(context.Background(), items, &clientRequestHandle, &clientItemHandles, "ns1", true, subscriptionPingRate, options)
-if err != nil {
-    log.Fatal(err)
-}
 if subscribeResponse.Response.ServerSubHandle == "" {
-    log.Fatal("no subscription was created: ", subscribeResponse.ItemResults())
+    log.Fatal("no subscription was created: ", err)
+}
+if err != nil {
+    log.Print(err) // some items were rejected, but the subscription exists
 }
 ```
 
 Each item's `DeadBand`, `RequestedSamplingRate` and `EnableBuffering` are always sent, so a
 `RequestedSamplingRate` left at 0 requests the fastest practical rate, not the server's
-default. If the server rejects all items, `ServerSubHandle` is empty, and `err` is `nil`
-unless the response has `<Errors>` (see [Errors](#errors)).
-
-`Subscribe` and `SubscriptionPolledRefresh` send `Server.LocaleID` in the request's
-`Options`, so that texts come in that language. A `"LocaleID"` key in the options map
-takes precedence.
+default. If the server rejects an item, `err` is an `*OpcResponseError` (see
+[Errors](#errors)). `ServerSubHandle` is empty if it rejected all items; otherwise the
+subscription exists despite the error and has to be canceled when it isn't used.
 
 `Subscribe` returns an error without contacting the server if the subscription ping rate
 or an item's `RequestedSamplingRate` exceeds `math.MaxInt32`, or if an item's `DeadBand`
@@ -325,28 +387,46 @@ var pollRequestHandle string
 for i := 0; i < 10; i++ {
     // The server holds the request until serverTime + 1000 ms.
     refresh, err := s.SubscriptionPolledRefresh(context.Background(), serverSubHandle, 1000, "ns1", &pollRequestHandle, nil, serverTime)
-    if err != nil {
-        log.Fatal(err)
+    var invalid *gopcxmlda.InvalidServerSubHandlesError
+    var opcErr *gopcxmlda.OpcResponseError
+    if errors.As(err, &invalid) {
+        log.Print(err) // the subscription is gone
+        break
+    } else if errors.As(err, &opcErr) {
+        log.Print(refresh.ItemResults()) // some items failed; go on with the others
+    } else if err != nil {
+        log.Print(err)
+        break // cancel the subscription below
     }
     for _, item := range refresh.Response.ItemList.Items {
         fmt.Println(item.ClientItemHandle, item.Value.Value)
     }
-    serverTime.ServerTime = refresh.Response.Result.ReplyTime
+    // Keep the previous time if the reply carries none.
+    if replyTime := refresh.Response.Result.ReplyTime; !replyTime.IsZero() {
+        serverTime.ServerTime = replyTime
+    }
 }
 
 var cancelRequestHandle string
 if _, err := s.SubscriptionCancel(context.Background(), serverSubHandle, "ns1", &cancelRequestHandle); err != nil {
-    log.Fatal(err)
+    log.Print(err)
 }
 ```
 
 The third argument of `SubscriptionPolledRefresh` is a hold offset in milliseconds, not the
 ping rate of `Subscribe`: it is added to `TServerTime.ServerTime` (or, with
 `UseClientTime`, to the client's clock) to form the absolute `HoldTime`. Use the
-`ReplyTime` of the previous response; a zero `TServerTime{}` yields a time long past, so
-the server does not hold the request. `WaitTime` is always 500 ms and `ReturnAllItems`
+`ReplyTime` of the previous response. `WaitTime` is always 500 ms and `ReturnAllItems`
 false. The HTTP timeout (`Server.Timeout`, default 10 s, applied when the client is first
 created) must be longer than the hold offset plus 500 ms plus the network round trip.
+
+With a zero `TServerTime{}` no `HoldTime` is sent. The specification says for that case
+"If HoldTime is missing, then WaitTime is ignored": the server is not asked to hold the
+request back or to wait for changes, so pace a polling loop yourself or pass a time.
+
+So keep the previous `ReplyTime` when a call failed or the reply carried none. Passing the
+zero time on instead sends no `HoldTime`: the server then ignores `WaitTime` and answers at
+once, and the loop is no longer throttled.
 
 ### GetProperties
 ```go
@@ -362,7 +442,10 @@ propertyOptions := gopcxmlda.TPropertyOptions{
 }
 var clientRequestHandle string
 properties, err := s.GetProperties(context.Background(), items, propertyOptions, &clientRequestHandle, "ns1")
-if err != nil {
+var opcErr *gopcxmlda.OpcResponseError
+if errors.As(err, &opcErr) {
+    log.Print(err) // e.g. a property an item lacks; the others are in the response
+} else if err != nil {
     log.Fatal(err)
 }
 for _, list := range properties.Response.PropertyList {
@@ -378,16 +461,102 @@ A returned `TProperties.Name` carries whatever prefix the server chose
 (`ns1:accessRights` or `accessRights`), so compare the local name.
 
 ### Errors
-A SOAP fault is returned as `*SoapFaultError`. Currently, `*OpcResponseError` is returned
-whenever the response has an `<Errors>` element with an ID; the response is returned as
-well. That includes success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or
-`S_DATAQUEUEOVERFLOW`, with which the response is usable: `ItemResult.Failed()` tells error
-codes from success codes. Conversely, a `ResultID` on an item without an `<Errors>` element
-(e.g. with `ReturnErrorText` false, as `Browse` and `GetProperties` send unless it is set)
-produces no error, so check `ItemResults()` of the response.
+A SOAP fault is returned as `*SoapFaultError`, even if it has no faultcode. A response with
+neither a SOAP fault nor the response element of the called operation, such as the login
+page of a proxy, is an error too, and nothing of it is returned.
+
+`*OpcResponseError` is returned if and only if the response has at least one error code,
+as the `ResultID` of an item or property or in an `<Errors>` element; the response is
+returned as well, with the values of the items that did not fail. An error code is every
+`ResultID` whose local name (the part after a prefix) does not start with `S_`;
+the comparison is case-sensitive and ignores surrounding whitespace.
+
+`<Errors>` only adds texts: with `ReturnErrorText` false the error has no `Text`, but its
+`Items` still name what failed. It is false by default in `Browse` and `GetProperties`, and
+true in `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh`.
+
+`Browse`, `GetProperties`, `Read` and `SubscriptionPolledRefresh` routinely return this
+error next to a usable response, e.g. for an item that lacks an optional property
+(`E_INVALIDPID`) or for a write-only item (`E_WRITEONLY`). Use `errors.As` to tell it from
+a failed call.
+
+Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or `S_DATAQUEUEOVERFLOW`, with which
+the response is usable, produce no error: look for them in `ItemResults()`. If the response
+has both, the error lists both, and `ItemResult.Failed()` tells them apart.
 
 A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fault with
-`E_NOSUBSCRIPTION`.
+`E_NOSUBSCRIPTION`, depending on the server. To detect both, check for the first with
+`errors.As`, and for the second with `errors.As` for a `*SoapFaultError` whose `FaultCode`
+matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
+
+## Limits and deliberate choices
+
+### Encoding of responses
+- A response has to be UTF-8, with or without a byte order mark, and its XML declaration,
+  if it has one, may name no other encoding than `UTF-8` (in any letter case). UTF-16,
+  ISO-8859-1, ISO-8859-15, Windows-1252, a declared `US-ASCII` or the spelling `UTF8` are
+  errors, as are Latin-1 bytes without a declaration: nothing is converted. The `charset`
+  of the HTTP `Content-Type` header is not evaluated.
+- For a server that answers in another encoding, set `Server.Client` to an `http.Client`
+  (with a `Timeout`, which then replaces `Server.Timeout`, and a `CheckRedirect`, see
+  [Redirects](#redirects)) whose `Transport` is a
+  `http.RoundTripper` that converts the response body to UTF-8 and changes the encoding
+  named in its XML declaration. Requests are always sent as UTF-8.
+
+### Values read
+- `decimal` is decoded into a `float64`, which keeps about 15 to 17 significant digits:
+  `922337203685477.5807` is read as `922337203685477.6`.
+- A `dateTime`, `date` or `time` without a zone is taken as UTC. A `date` is its midnight,
+  a `time` is on January 1st of year 0. A zone other than `Z` or an offset from `-14:00`
+  to `+14:00`, the range of XML Schema, is an error.
+- Some forms XML Schema does not allow are accepted. `float`, `double` and `decimal` take
+  digit separators (`1_000`), hexadecimal floats (`0x1p4`) and `Infinity`, `inf` and `nan`
+  in any letter case; `decimal` also takes exponents, `INF` and `NaN`, so it can be an
+  infinity or NaN. Booleans may also be `True`, `TRUE`, `T`, `t`, `False`, `FALSE`, `F` or
+  `f`.
+- A single value is not checked against the range of its declared type, only against that
+  of the Go type: `byte` 128 is read as `int16(128)`, `unsignedByte` 256 as `uint16(256)`,
+  `unsignedInt` 4294967296 as a `uint64` and, on 64-bit platforms, `int` 2147483648 as an
+  `int`. Such a value can't be written back in its type. Elements of `ArrayOfByte` and
+  `ArrayOfUnsignedByte` are checked. Those of `ArrayOfInt` and `ArrayOfUnsignedInt` are
+  `int` and `uint`, so they are only limited to 32 bits on 32-bit platforms.
+- `duration` and `QName` values are the text sent (a `duration` without surrounding
+  whitespace) and are not validated. No namespace prefix is resolved, neither in a `QName`
+  value nor in `xsi:type`: the latter's prefix is kept in `TValue.Namespace`, declared or
+  not, and the type is chosen by the local name alone. `SameResultID` and
+  `ItemResult.Failed` compare local names only, too.
+- A null element (`xsi:nil="true"`) is `""` in an `ArrayOfString` and `nil` in an
+  `ArrayOfAnyType`; in numeric, boolean and `dateTime` arrays it is an error.
+- The known types are those listed in the documentation of `TValue`. Any other one, e.g.
+  `integer`, `anyURI` or `ArrayOfQName`, discards the whole response, as does a `<Value>`
+  with neither `xsi:type` nor `xsi:nil="true"`, even an empty one.
+- Child elements inside a single value or an array element of a simple type are skipped
+  together with their text: the string `a<x>5</x>b` is read as `ab`.
+
+### What requests can't express
+- `Write` sends a `time.Time` with `Type: "date"` or `"time"`, and a `duration`, with that
+  `xsi:type`, not as the `dateTime` or `string` with a `ValueTypeQualifier` that the
+  specification describes (section 2.7.1).
+- `Read` can set `MaxAge` for the list and per item, but no `ReqType` and no list-level
+  `ItemPath`. `Subscribe` sets `DeadBand`, `RequestedSamplingRate` and `EnableBuffering`
+  per item only, not for the list, and has no `ReqType`, `MaxAge` or list-level
+  `ItemPath`.
+- `SubscriptionPolledRefresh` polls one `ServerSubHandle` per call, and its response is read
+  as a single `ItemList`.
+- `Browse` can't ask for single properties by name, only for all of them
+  (`ReturnAllProperties`); use `GetProperties` for that. `MoreElements` of its response is
+  the string as sent, e.g. `"true"` or `"1"`.
+
+### Responses, HTTP and logging
+- A `RevisedSamplingRate` of 0 in a `Subscribe` response can also mean that the server sent
+  none.
+- `SoapFaultError.Detail` is only the text directly inside `<detail>`. Child elements are
+  dropped with their text, so a detail made of elements alone leaves it empty or blank.
+- The errors the methods return are also written to the standard `log` package, including
+  item names and server texts, with control characters masked and up to a limited length
+  (see [Security](#security)). There is no switch for this library alone.
+- The text of an `*OpcResponseError` is shortened if its texts or lists are long. Its fields
+  hold everything.
 
 ## Security
 - **Transport:** requests are sent to `Server.Url` as it is. Over plain `http`, anyone on
@@ -405,7 +574,7 @@ A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fau
   that you send again carries none that the server chose.
 - **Log entries:** errors are also written to the standard `log`. Each is a single line of
   limited length, in which control characters are shown as escapes such as `\n`. The text
-  of the returned error contains them unescaped.
+  of the returned error can contain them unescaped.
 - **Your own `Server.Client`:** it brings its own redirect policy, TLS configuration and
   timeouts. The library changes none of them, and `Server.Timeout` has no effect on it.
   The limits on responses still apply.
@@ -420,6 +589,9 @@ once it passes.
 #    (testdata/responses) through every public method, plus payload, value-decoding,
 #    error-path and fuzz tests.
 go test -race ./...
+#    Checked for pull requests as well: format (gofmt must print nothing), vet, also of
+#    the live tests, and 32-bit.
+gofmt -l . && go vet ./... && go vet -tags live ./... && GOARCH=386 go test ./...
 
 # 2. Live, read-only: needs a reachable server in OPC_URL (environment or .env).
 go test ./... && go test -tags live -run '^TestLive' -v .
@@ -449,5 +621,7 @@ reads the item's current value, writes exactly that value back in the item's own
 (the element types of an `ArrayOfAnyType` can differ, see [Write](#write)), and reads again
 to check that nothing changed.
 
-`go test -fuzz=FuzzValueUnmarshalXML` searches for inputs that make value decoding
-panic, beyond the seed corpus that runs with every `go test`.
+Beyond the seed corpus that runs with every `go test`, `go test -fuzz='^FuzzValueUnmarshalXML$'`
+searches for inputs that make value decoding panic, `-fuzz='^FuzzWriteRoundTrip$'` for written
+values that aren't read back as documented, and `-fuzz='^FuzzResponse$'` for responses that
+make a method panic, hang or return a contradictory result.

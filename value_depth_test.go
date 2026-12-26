@@ -187,3 +187,32 @@ func TestValueDepthLimitAppliesToEveryElement(t *testing.T) {
 		})
 	}
 }
+
+// TestValueDepthLimitAppliesToFailedItems pins down that the error code of an item or
+// property, which makes an empty value acceptable, doesn't do so for one that is too deep.
+func TestValueDepthLimitAppliesToFailedItems(t *testing.T) {
+	for name, element := range map[string]string{
+		"array":                `<a xsi:type="ns1:ArrayOfAnyType"/>`,
+		"empty number":         `<a xsi:type="xsd:int"/>`,
+		"empty without a type": `<a/>`,
+	} {
+		value := nestedArrays(maxValueDepth, element)
+		t.Run(name, func(t *testing.T) {
+			check := func(operation string, err error, zero bool) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("more than %d levels", maxValueDepth)) {
+					t.Errorf("%s: expected an error naming the limit, got: %v", operation, err)
+				}
+				if !zero {
+					t.Errorf("%s: expected a zero result", operation)
+				}
+			}
+			read, err := callRead(bodyServer(t, `<ReadResponse><RItemList><Items ResultID="E_FAIL">`+value+`</Items></RItemList></ReadResponse>`))
+			check("Read", err, reflect.DeepEqual(read, TRead{}))
+			crh := ""
+			s := bodyServer(t, `<GetPropertiesResponse><PropertyLists><Properties ResultID="E_FAIL">`+value+`</Properties></PropertyLists></GetPropertiesResponse>`)
+			properties, err := s.GetProperties(context.Background(), []TItem{{ItemName: "Demo/Tank1/Level"}}, TPropertyOptions{}, &crh, "")
+			check("GetProperties", err, reflect.DeepEqual(properties, TGetProperties{}))
+		})
+	}
+}

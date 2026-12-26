@@ -13,9 +13,23 @@ import (
 // lazy initialization of Client/Timeout on first request is guarded by mu. Do not
 // copy a Server after it has been used (the same rule that applies to sync.Mutex and
 // http.Client).
+//
+// All text a method sends - names, paths, handles, locale, options, filters, property names,
+// namespace and written values - has to be valid UTF-8 and may only contain characters XML
+// 1.0 can carry: tab, LF, CR and everything from U+0020 on except surrogates, U+FFFE and
+// U+FFFF. Otherwise the method returns an error and sends nothing. The keys of an options
+// map also have to be XML names, as they become attribute names; XML whitespace around them
+// is trimmed, see Read.
+//
+// Responses have to be UTF-8; another encoding is an error. The README says how a custom
+// Client can convert it.
 type Server struct {
-	Url      *url.URL      // URL of the server
-	LocaleID string        // Locale ID of the server
+	Url *url.URL // URL of the server
+	// LocaleID is the locale asked for in every request that can carry one (all but
+	// SubscriptionCancel), e.g. "de-DE". If empty, none is sent and the server uses its
+	// default locale. A "LocaleID" key in the options of Read, Write, Subscribe or
+	// SubscriptionPolledRefresh takes precedence.
+	LocaleID string
 	Timeout  time.Duration // Timeout duration for the connection
 	Client   *http.Client  // HTTP client used for requests. Created lazily (using Timeout) if nil, and then reused.
 
@@ -82,9 +96,14 @@ type TStatus struct {
 	StatusInfo string `xml:"StatusInfo"`
 	VendorInfo string `xml:"VendorInfo"`
 	// SupportedLocaleIDs and SupportedInterfaceVersions may occur several times in a
-	// response; each field holds only the last one.
+	// response; each field holds only the last one. Use SupportedLocaleIDList and
+	// SupportedInterfaceVersionList to get all of them.
 	SupportedLocaleIDs         string `xml:"SupportedLocaleIDs"`
 	SupportedInterfaceVersions string `xml:"SupportedInterfaceVersions"`
+	// SupportedLocaleIDList and SupportedInterfaceVersionList hold all entries in the
+	// order of the response; nil if there is none.
+	SupportedLocaleIDList         []string `xml:"-"`
+	SupportedInterfaceVersionList []string `xml:"-"`
 }
 
 // TRead represents the structure for reading values from the server.
@@ -115,7 +134,7 @@ type TItemList struct {
 //   - Subscribe requests additionally use RequestedSamplingRate, EnableBuffering and
 //     DeadBand, which have no effect outside of Subscribe.
 //   - Responses (Read/Write/Subscribe/SubscriptionPolledRefresh results) populate
-//     Timestamp, ClientItemHandle, Value, Quality and Error; MaxAge,
+//     Timestamp, ClientItemHandle, Value, Quality, DiagnosticInfo and Error; MaxAge,
 //     RequestedSamplingRate, EnableBuffering and DeadBand are never set by the server
 //     and stay zero-valued.
 type TItem struct {
@@ -123,7 +142,7 @@ type TItem struct {
 	ClientItemHandle string    `xml:"ClientItemHandle,attr"`
 	ItemName         string    `xml:"ItemName,attr"`
 	Value            TValue    `xml:"Value"`
-	Quality          TQuality  `xml:"Quality"`
+	Quality          TQuality  `xml:"Quality"` // zero if no <Quality> element was sent, see TQuality
 	ItemPath         string    `xml:"ItemPath,attr"`
 	Error            string    `xml:"ResultID,attr"`
 	// ValueTypeQualifier is set by the server (on responses only) when the value's
@@ -131,6 +150,10 @@ type TItem struct {
 	// transmits xsd:date and xsd:time as dateTime and xsd:duration as string, and names
 	// the intended type here, e.g. "xsd:duration" on a Value of type string.
 	ValueTypeQualifier string `xml:"ValueTypeQualifier,attr"`
+	// DiagnosticInfo is the server's verbose, server-specific diagnostic information
+	// about the item, requested with the option "ReturnDiagnosticInfo" (on responses
+	// only). It is empty if the server sent none.
+	DiagnosticInfo string `xml:"DiagnosticInfo"`
 
 	// Request-only fields, used solely by Subscribe(); ignored by Read()/Write() and
 	// never populated on a response: xml:"-" keeps encoding/xml from filling them from
@@ -160,7 +183,7 @@ type TItem struct {
 // TValue represents the structure for the value of an item.
 //
 // On responses, Type and Namespace hold the local name and prefix of the value's
-// xsi:type, and Value holds the decoded value:
+// xsi:type, without surrounding whitespace, and Value holds the decoded value:
 //
 //	string, QName, duration                    string (duration in its lexical form, "P1DT2H")
 //	boolean                                    bool
@@ -193,13 +216,36 @@ type TItem struct {
 //	ArrayOfDouble, ArrayOfDecimal              float64
 //	ArrayOfDateTime                            time.Time
 //
+// A dateTime may end a day with 24:00:00, which is the first instant of the following day; as
+// a time, 24:00:00 is the same as 00:00:00.
+//
+// A decimal is held as a float64, which keeps only about 15 to 17 significant digits. A
+// single value is not checked against the range of its declared type, only against that of
+// the Go type: a byte of 128 is read as int16(128).
+//
 // Each element of an ArrayOfAnyType has a type of its own and decodes as in the first
 // table; a nested array is a []interface{} again.
 //
-// Value is nil if the response has no <Value> element for the item, or if the server
-// sent a null value (xsi:nil="true"), e.g. for a write-only item (E_WRITEONLY) or for a
-// subscribed item that has no value yet. Type and Namespace are then only set if the
-// server named a type along with xsi:nil. Null elements of an ArrayOfAnyType are nil too.
+// Value is nil if the response has no <Value> element for the item, if the server sent a
+// null value (xsi:nil="true"), e.g. for a write-only item (E_WRITEONLY) or for a
+// subscribed item that has no value yet, or if it sent an empty value for an item or
+// property that failed (see below). Type and Namespace are then only set if the
+// server named a type. Null elements of an ArrayOfAnyType are nil too.
+//
+// An empty number or boolean, without xsi:nil, is a decoding error, also as an element of
+// an array: it is not read as 0 or false. The elements of a typed array can't be null, so
+// this includes an empty one marked xsi:nil, except in ArrayOfString, where it is "".
+//
+// The exception is an item or property whose own ResultID is an error code (see
+// ItemResult.Failed): there an empty number, boolean, dateTime, date or time and an empty
+// <Value> without a type are no value, i.e. nil, and the response is returned along with
+// the *OpcResponseError for that code. This only applies to a single value, not to the
+// elements of an array, and only to empty content (at most whitespace), not to invalid
+// content. Without such a ResultID all of these are decoding errors.
+//
+// Any other value that can't be decoded discards the whole response, also that of Write,
+// Subscribe and SubscriptionPolledRefresh, where the server has already acted by then: the
+// values are written, the subscription is created, or the changes are delivered.
 //
 // A QName value is kept as sent, including its prefix, which the server chooses.
 //
@@ -213,10 +259,15 @@ type TValue struct {
 	Namespace string
 }
 
-// TQuality represents the structure for the quality of an item. The fields hold the
-// attributes as sent; the schema defaults are not filled in. An empty QualityField,
-// LimitField or VendorField therefore means "good", "none" or 0: a server need not send
-// anything for a good quality.
+// TQuality represents the structure for the quality of an item. Attributes that a
+// <Quality> element (or a value of type OPCQuality) leaves out get their schema default:
+// QualityField "good", LimitField "none" and VendorField "0". Attributes that are sent
+// are kept as sent.
+//
+// Without a <Quality> element the TItem's Quality is the zero value, all fields empty, so
+// that "not sent" can be told from "sent". The specification makes the element optional
+// and does not say what its absence means; it only says that values and quality "are
+// returned according to the value's quality" (section 3.1.6).
 type TQuality struct {
 	VendorField  string `xml:"VendorField,attr"`
 	LimitField   string `xml:"LimitField,attr"`
@@ -392,9 +443,10 @@ type OpcErrors struct {
 //
 // Set ServerTime to the server's time, normally Result.ReplyTime of the previous
 // Subscribe or SubscriptionPolledRefresh response. With UseClientTime the client's clock
-// is used instead and ServerTime is ignored, which needs the two clocks to agree. The
-// zero TServerTime{} yields a HoldTime in the year 1: long past, so the server does not
-// hold the request back and only the WaitTime applies.
+// is used instead and ServerTime is ignored, which needs the two clocks to agree. With
+// the zero TServerTime{} no HoldTime is sent. The specification says for that case: "If
+// HoldTime is missing, then WaitTime is ignored", so the server is not asked to hold the
+// request back or to wait for changes.
 type TServerTime struct {
 	ServerTime    time.Time
 	UseClientTime bool

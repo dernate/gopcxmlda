@@ -167,8 +167,10 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 //
 // Request options:
 //
-// The keys of the options map are sent verbatim, without validation, as attributes of
-// the request's <Options> element (the exception is "MaxAge", see below). The attributes
+// The keys of the options map are sent verbatim as attributes of the request's <Options>
+// element (the exception is "MaxAge", see below), apart from XML whitespace around a key,
+// which is trimmed; a key that is empty then is left out, and two keys that are equal then
+// are an error. Otherwise only their form is checked, see Server. The attributes
 // of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
@@ -177,9 +179,9 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // sent as an xsd:dateTime in UTC.
 //
 // This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
-// The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. Read and
-// Write also replace a "LocaleID" key with Server.LocaleID, even if that is empty;
-// Subscribe and SubscriptionPolledRefresh let the key take precedence.
+// The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. A
+// "LocaleID" key takes precedence over Server.LocaleID; it is sent even if it is empty,
+// which asks for the invariant locale of the specification.
 //
 // Data freshness (MaxAge):
 //
@@ -219,6 +221,11 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *string, ClientItemHandles *[]string,
 	namespace string, options map[string]interface{}) (TRead, error) {
 	namespace, err := resolveRequestAndItemHandles(namespace, ClientRequestHandle, ClientItemHandles, len(items))
+	if err != nil {
+		logError(err, "Read")
+		return TRead{}, err
+	}
+	options, err = normalizeOptionKeys(options)
 	if err != nil {
 		logError(err, "Read")
 		return TRead{}, err
@@ -296,6 +303,11 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // ReturnValuesOnReply is always sent as true.
 //
+// A number outside the range of its integer type (byte, short, int, long and their unsigned
+// forms), inferred or set, single value or array element, is an error, and nothing is sent.
+// A Go int or uint is inferred as int or unsignedInt, which are 32-bit; pass larger values as
+// int64 or uint64 (long, unsignedLong). Strings are not checked.
+//
 // Returns:
 // - (TWrite): The write result as a TWrite struct.
 // - (error): An error if any issues occur during the request.
@@ -333,6 +345,11 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 		logError(err, "Write")
 		return TWrite{}, err
 	}
+	options, err = normalizeOptionKeys(options)
+	if err != nil {
+		logError(err, "Write")
+		return TWrite{}, err
+	}
 	payload, err := buildWritePayload(s, namespace, items, ClientRequestHandle, ClientItemHandles, options)
 	if err != nil {
 		logError(err, "Write")
@@ -357,9 +374,10 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 // always sent. A RequestedSamplingRate left at 0 therefore requests the fastest
 // practical rate, not the server's default rate.
 //
-// Check that the response's ServerSubHandle is not empty: if the server rejects all
-// items, it creates no subscription. The call returns no error in that case unless the
-// response has <Errors> (see OpcResponseError); the items carry their ResultIDs.
+// If the server rejects an item, the call returns an *OpcResponseError along with the
+// response. Check the response's ServerSubHandle in that case: it is empty if the server
+// rejected all items and created no subscription. Otherwise the subscription exists for
+// the remaining items, despite the error, and has to be canceled when it isn't used.
 //
 // subscriptionPingRate and each item's RequestedSamplingRate must not exceed
 // math.MaxInt32, and each item's DeadBand must be between 0 and 100 (percent); otherwise
@@ -381,15 +399,22 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 //	  	 var ClientRequestHandle string
 //	  	 var ClientItemHandles []string
 //			 response, err := s.Subscribe(context.Background(), items, &ClientRequestHandle, &ClientItemHandles, "", false, 0, map[string]interface{}{})
-//			 if err != nil {
-//				 log.Fatal(err)
-//			 } else {
-//				 // do something with the response-object TSubscribe
+//			 if response.Response.ServerSubHandle == "" {
+//				 log.Fatal("no subscription was created: ", err)
 //			 }
+//			 if err != nil {
+//				 log.Print(err) // some items were rejected, but the subscription exists
+//			 }
+//			 // do something with the response-object TSubscribe
 func (s *Server) Subscribe(ctx context.Context, items []TItem, ClientRequestHandle *string, ClientItemHandles *[]string,
 	namespace string, returnValuesOnReply bool, subscriptionPingRate uint,
 	options map[string]interface{}) (TSubscribe, error) {
 	namespace, err := resolveRequestAndItemHandles(namespace, ClientRequestHandle, ClientItemHandles, len(items))
+	if err != nil {
+		logError(err, "Subscribe")
+		return TSubscribe{}, err
+	}
+	options, err = normalizeOptionKeys(options)
 	if err != nil {
 		logError(err, "Subscribe")
 		return TSubscribe{}, err
@@ -455,11 +480,14 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // - ServerTime (TServerTime): The time the hold offset is added to, normally the ReplyTime of the previous response; see TServerTime.
 //
 // The request always has a WaitTime of 500 ms, which the server additionally waits after
-// the HoldTime while there are no changes, and ReturnAllItems false. The HTTP timeout
-// must therefore be longer than the hold offset plus 500 ms plus the network round trip,
-// or the call fails with a timeout. It is Server.Timeout (default 10 s) as of the first
-// request, when the Client is created, or the Timeout of a Client you supplied; a
-// deadline of ctx applies too.
+// the HoldTime while there are no changes, and ReturnAllItems false. The HTTP timeout must
+// therefore be longer than the hold offset plus 500 ms plus the network round trip, or the
+// call fails with a timeout. It is Server.Timeout (default 10 s) as of the first request,
+// when the Client is created, or the Timeout of a Client you supplied; a deadline of ctx
+// applies too.
+//
+// With the zero TServerTime{} the request has no HoldTime, and the server then ignores the
+// WaitTime too: calls in a loop are not slowed down by the server.
 //
 // Returns:
 // - TSubscriptionPolledRefresh: The response from the server containing the refreshed subscription details.
@@ -481,6 +509,11 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 func (s *Server) SubscriptionPolledRefresh(ctx context.Context, serverSubHandle string, SubscriptionPingRate uint, namespace string,
 	ClientRequestHandle *string, options map[string]interface{}, ServerTime TServerTime) (TSubscriptionPolledRefresh, error) {
 	namespace, err := resolveRequestHandle(namespace, ClientRequestHandle)
+	if err != nil {
+		logError(err, "SubscriptionPolledRefresh")
+		return TSubscriptionPolledRefresh{}, err
+	}
+	options, err = normalizeOptionKeys(options)
 	if err != nil {
 		logError(err, "SubscriptionPolledRefresh")
 		return TSubscriptionPolledRefresh{}, err

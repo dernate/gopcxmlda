@@ -1,14 +1,18 @@
 package gopcxmlda
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"math"
 	"math/big"
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -461,9 +465,16 @@ func TestWriteDecimalLexicalForms(t *testing.T) {
 // written without an exponent, which the XML Schema integer types don't have (p. 23,
 // section 2.7.1).
 func TestWriteWholeFloatAsInteger(t *testing.T) {
-	for _, typ := range []string{"byte", "short", "int", "long", "unsignedByte", "unsignedShort", "unsignedInt", "unsignedLong"} {
+	for _, typ := range []string{"int", "long", "unsignedInt", "unsignedLong"} {
 		element := writtenValue(t, TValue{Type: typ, Value: 1e6})
 		if want := `<ns1:Value xsi:type="xsd:` + typ + `">1000000</ns1:Value>`; element != want {
+			t.Errorf("expected %s, got %s", want, element)
+		}
+	}
+	// 1e6 is out of range for the 8- and 16-bit types.
+	for _, typ := range []string{"byte", "short", "unsignedByte", "unsignedShort"} {
+		element := writtenValue(t, TValue{Type: typ, Value: 1e2})
+		if want := `<ns1:Value xsi:type="xsd:` + typ + `">100</ns1:Value>`; element != want {
 			t.Errorf("expected %s, got %s", want, element)
 		}
 	}
@@ -473,7 +484,7 @@ func TestWriteWholeFloatAsInteger(t *testing.T) {
 	}{
 		{TValue{Type: "int", Value: 1e6}, `>1000000<`},
 		{TValue{Type: "int", Value: float32(-2e6)}, `>-2000000<`},
-		{TValue{Type: "long", Value: 1e21}, `>1000000000000000000000<`},
+		{TValue{Type: "long", Value: 1e18}, `>1000000000000000000<`},
 		{TValue{Type: "ArrayOfInt", Value: []float64{1e6, -3}}, `<ns1:int>1000000</ns1:int><ns1:int>-3</ns1:int>`},
 		{TValue{Type: "ArrayOfUnsignedLong", Value: []interface{}{float32(1e7)}}, `<ns1:unsignedLong>10000000</ns1:unsignedLong>`},
 		// Other floats forced to an integer type are sent unchanged.
@@ -487,6 +498,15 @@ func TestWriteWholeFloatAsInteger(t *testing.T) {
 		}
 	}
 }
+
+// formattedStruct and errorStruct have a text form of their own, but no String method.
+type formattedStruct struct{ level int }
+
+func (f formattedStruct) Format(state fmt.State, _ rune) { fmt.Fprintf(state, "level %d", f.level) }
+
+type errorStruct struct{ number int }
+
+func (e errorStruct) Error() string { return fmt.Sprintf("alarm %d", e.number) }
 
 // TestWriteForcedTypeAcceptsOtherGoTypes pins down that Write only rejects values which
 // can't be rendered as the declared type at all. It doesn't check that the Go type matches
@@ -507,6 +527,9 @@ func TestWriteForcedTypeAcceptsOtherGoTypes(t *testing.T) {
 		// Pointers and structs that define their own text form are written in it.
 		{TValue{Type: "decimal", Value: big.NewInt(123)}, `xsi:type="xsd:decimal">123<`},
 		{TValue{Type: "string", Value: &url.URL{Scheme: "http", Host: "example.invalid"}}, `xsi:type="xsd:string">http://example.invalid<`},
+		// So are those with a Format or an Error method only, which fmt prefers as well.
+		{TValue{Type: "string", Value: formattedStruct{7}}, `xsi:type="xsd:string">level 7<`},
+		{TValue{Type: "string", Value: errorStruct{7}}, `xsi:type="xsd:string">alarm 7<`},
 	}
 	for _, tc := range cases {
 		if element, _ := writeAndDecode(t, tc.value); !strings.Contains(element, tc.want) {
@@ -651,7 +674,9 @@ func TestSubscriptionRequestsSendTheServerLocaleID(t *testing.T) {
 	var body []byte
 	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ = io.ReadAll(r.Body)
-		_, _ = w.Write([]byte(soapEnvelope("")))
+		action := strings.Trim(r.Header.Get("SOAPAction"), `"`)
+		operation := action[strings.LastIndex(action, "/")+1:]
+		_, _ = w.Write([]byte(soapEnvelope("<" + operation + "Response/>")))
 	})
 	defer ts.Close()
 	ctx := context.Background()
@@ -791,5 +816,964 @@ func TestSubscribeAcceptsTheRangeLimits(t *testing.T) {
 		if !strings.Contains(payload, want) {
 			t.Errorf("expected %s in: %s", want, payload)
 		}
+	}
+}
+
+// localeIDs returns the value of every LocaleID attribute of a request, wherever it is.
+func localeIDs(t *testing.T, body []byte) []string {
+	t.Helper()
+	decoder := xml.NewDecoder(strings.NewReader(string(body)))
+	var ids []string
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return ids
+		}
+		if err != nil {
+			t.Fatalf("%v in: %s", err, body)
+		}
+		if start, ok := token.(xml.StartElement); ok {
+			for _, attr := range start.Attr {
+				if attr.Name.Local == "LocaleID" {
+					ids = append(ids, attr.Value)
+				}
+			}
+		}
+	}
+}
+
+// TestRequestsSendALocaleIDOnlyIfOneIsSet pins down the LocaleID of every operation that
+// has one. A client that wants the server's default locale must not send any value, and an
+// empty string asks for the invariant locale instead (p. 11, section 2.4). A "LocaleID"
+// option of the caller takes precedence over Server.LocaleID.
+func TestRequestsSendALocaleIDOnlyIfOneIsSet(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		action := strings.Trim(r.Header.Get("SOAPAction"), `"`)
+		operation := action[strings.LastIndex(action, "/")+1:]
+		_, _ = w.Write([]byte(soapEnvelope("<" + operation + "Response/>")))
+	})
+	defer ts.Close()
+	ctx := context.Background()
+	items := []TItem{{ItemName: "Item1", Value: TValue{Value: 1}}}
+
+	type call func(options map[string]interface{}) error
+	withoutOptions := map[string]call{
+		"GetStatus": func(map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.GetStatus(ctx, &crh, "")
+			return err
+		},
+		"Browse": func(map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.Browse(ctx, "", &crh, "", TBrowseOptions{})
+			return err
+		},
+		"GetProperties": func(map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, &crh, "")
+			return err
+		},
+	}
+	withOptions := map[string]call{
+		"Read": func(options map[string]interface{}) error {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := s.Read(ctx, items, &crh, &cih, "", options)
+			return err
+		},
+		"Write": func(options map[string]interface{}) error {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := s.Write(ctx, items, &crh, &cih, "", options)
+			return err
+		},
+		"Subscribe": func(options map[string]interface{}) error {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := s.Subscribe(ctx, items, &crh, &cih, "", false, 0, options)
+			return err
+		},
+		"SubscriptionPolledRefresh": func(options map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, options, TServerTime{UseClientTime: true})
+			return err
+		},
+	}
+
+	check := func(name string, c call, localeID string, options map[string]interface{}, want []string) {
+		t.Run(name, func(t *testing.T) {
+			s.LocaleID = localeID
+			var before map[string]interface{}
+			if options != nil {
+				before = mergeOptions(options, nil)
+			}
+			if err := c(options); err != nil {
+				t.Fatal(err)
+			}
+			if got := localeIDs(t, body); !reflect.DeepEqual(got, want) {
+				t.Errorf("expected LocaleIDs %q, got %q in: %s", want, got, body)
+			}
+			if !reflect.DeepEqual(options, before) {
+				t.Errorf("the caller's options were modified: %v", options)
+			}
+		})
+	}
+	for method, c := range withoutOptions {
+		check(method+" no locale", c, "", nil, nil)
+		check(method+" server locale", c, "de-DE", nil, []string{"de-DE"})
+	}
+	for method, c := range withOptions {
+		check(method+" no locale", c, "", nil, nil)
+		check(method+" other option only", c, "", map[string]interface{}{"ReturnItemTime": true}, nil)
+		check(method+" server locale", c, "de-DE", nil, []string{"de-DE"})
+		check(method+" server locale and other option", c, "de-DE",
+			map[string]interface{}{"ReturnItemTime": true}, []string{"de-DE"})
+		check(method+" caller's locale only", c, "", map[string]interface{}{"LocaleID": "fr-FR"}, []string{"fr-FR"})
+		check(method+" caller's locale wins", c, "de-DE", map[string]interface{}{"LocaleID": "fr-FR"}, []string{"fr-FR"})
+		// The invariant locale, asked for explicitly.
+		check(method+" caller's empty locale", c, "de-DE", map[string]interface{}{"LocaleID": ""}, []string{""})
+	}
+}
+
+// TestPolledRefreshSendsHoldTimeOnlyIfATimeIsGiven pins down that without a server time,
+// and without UseClientTime, no HoldTime is sent: the attribute is optional (p. 62,
+// section 3.6.1), and there is no time to compute it from. The rest of the request is the
+// same either way.
+func TestPolledRefreshSendsHoldTimeOnlyIfATimeIsGiven(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope(`<SubscriptionPolledRefreshResponse/>`)))
+	})
+	defer ts.Close()
+	// request sends a refresh and returns the SubscriptionPolledRefresh element.
+	request := func(t *testing.T, holdOffset uint, serverTime TServerTime) string {
+		t.Helper()
+		crh := "crh1"
+		if _, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", holdOffset, "", &crh, nil, serverTime); err != nil {
+			t.Fatal(err)
+		}
+		element := regexp.MustCompile(`<ns0:SubscriptionPolledRefresh .*</ns0:SubscriptionPolledRefresh>`).Find(body)
+		return string(element)
+	}
+	element := func(holdTime string) string {
+		return `<ns0:SubscriptionPolledRefresh ` + holdTime + `ReturnAllItems="false" WaitTime="500">` +
+			`<ns0:Options ClientRequestHandle="crh1"></ns0:Options>` +
+			`<ns0:ServerSubHandles>sub1</ns0:ServerSubHandles>` +
+			`</ns0:SubscriptionPolledRefresh>`
+	}
+
+	serverTime := time.Date(2026, 9, 25, 12, 0, 0, 750_000_000, time.FixedZone("CET", 3600))
+	for _, tc := range []struct {
+		name       string
+		holdOffset uint
+		serverTime TServerTime
+		want       string
+	}{
+		{"server time", 1000, TServerTime{ServerTime: serverTime}, `HoldTime="2026-09-25T12:00:01.75+01:00" `},
+		{"server time without offset", 0, TServerTime{ServerTime: serverTime}, `HoldTime="2026-09-25T12:00:00.75+01:00" `},
+		{"no time", 1000, TServerTime{}, ""},
+		{"no time without offset", 0, TServerTime{}, ""},
+		{"zero time in another zone", 1000, TServerTime{ServerTime: time.Time{}.In(time.FixedZone("CET", 3600))}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := request(t, tc.holdOffset, tc.serverTime), element(tc.want); got != want {
+				t.Errorf("expected %s, got %s", want, got)
+			}
+		})
+	}
+
+	t.Run("client time", func(t *testing.T) {
+		got := request(t, 1000, TServerTime{UseClientTime: true})
+		match := regexp.MustCompile(`HoldTime="([^"]*)" `).FindStringSubmatch(got)
+		if match == nil || got != element(match[0]) {
+			t.Fatalf("expected a HoldTime from the client's clock, got %s", got)
+		}
+		if holdTime, err := time.Parse(time.RFC3339Nano, match[1]); err != nil || time.Until(holdTime) > time.Second ||
+			time.Until(holdTime) < -time.Minute {
+			t.Errorf("expected a HoldTime about 1s after the client time, got %q (%v)", match[1], err)
+		}
+	})
+}
+
+// TestWriteRejectsIntegersOutsideThe32BitTypes pins down that nothing is sent for an
+// integer that int or unsignedInt, which are 32-bit (p. 23, section 2.7.1), can't hold,
+// whether the type is inferred or set by the caller.
+func TestWriteRejectsIntegersOutsideThe32BitTypes(t *testing.T) {
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("server contacted despite a value out of range")
+	})
+	defer ts.Close()
+
+	// Variables, so that the conversions to int and uint compile on 32-bit platforms.
+	tooBig, tooSmall := int64(5_000_000_000), int64(-5_000_000_000)
+	type counter int64
+	cases := map[string]struct {
+		value TValue
+		want  []string // parts of the error besides the item's name
+	}{
+		"int64 as int":                {TValue{Type: "int", Value: tooBig}, []string{"5000000000", "for int "}},
+		"int64 below int":             {TValue{Type: "int", Value: int64(math.MinInt32) - 1}, []string{"-2147483649", "for int "}},
+		"uint64 as int":               {TValue{Type: "int", Value: uint64(math.MaxInt32) + 1}, []string{"2147483648", "for int "}},
+		"named int as int":            {TValue{Type: "int", Value: counter(tooBig)}, []string{"5000000000", "for int "}},
+		"*big.Int as int":             {TValue{Type: "int", Value: big.NewInt(tooBig)}, []string{"5000000000", "for int "}},
+		"whole float64 as int":        {TValue{Type: "int", Value: 5e9}, []string{"5000000000", "for int "}},
+		"int64 as unsignedInt":        {TValue{Type: "unsignedInt", Value: tooBig}, []string{"5000000000", "for unsignedInt "}},
+		"negative as unsignedInt":     {TValue{Type: "unsignedInt", Value: -1}, []string{"-1", "for unsignedInt "}},
+		"[]int64 as ArrayOfInt":       {TValue{Type: "ArrayOfInt", Value: []int64{1, tooBig}}, []string{"element 1", "5000000000", "for int "}},
+		"array as ArrayOfInt":         {TValue{Type: "ArrayOfInt", Value: [1]int64{tooSmall}}, []string{"element 0", "-5000000000", "for int "}},
+		"negative in unsigned array":  {TValue{Type: "ArrayOfUnsignedInt", Value: []int{-1}}, []string{"element 0", "-1", "for unsignedInt "}},
+		"[]uint64 as ArrayOfUnsigned": {TValue{Type: "ArrayOfUnsignedInt", Value: []uint64{uint64(math.MaxUint32) + 1}}, []string{"element 0", "4294967296", "for unsignedInt "}},
+	}
+	if strconv.IntSize > 32 {
+		for name, tc := range map[string]struct {
+			value TValue
+			want  []string
+		}{
+			"int":            {TValue{Value: int(tooBig)}, []string{"5000000000", "for int "}},
+			"negative int":   {TValue{Value: int(tooSmall)}, []string{"-5000000000", "for int "}},
+			"uint":           {TValue{Value: uint(tooBig)}, []string{"5000000000", "for unsignedInt "}},
+			"[]int":          {TValue{Value: []int{1, int(tooBig)}}, []string{"element 1", "5000000000", "for int "}},
+			"[]uint":         {TValue{Value: []uint{uint(tooBig)}}, []string{"element 0", "5000000000", "for unsignedInt "}},
+			"int in anyType": {TValue{Type: "ArrayOfAnyType", Value: []interface{}{"a", int(tooBig)}}, []string{"element 1", "for int "}},
+			"uint in nested anyType": {TValue{Type: "ArrayOfAnyType", Value: []interface{}{[]interface{}{uint(tooBig)}}},
+				[]string{"element 0", "for unsignedInt "}},
+			"[]int in anyType": {TValue{Type: "ArrayOfAnyType", Value: []interface{}{[]int{int(tooBig)}}},
+				[]string{"element 0", "for int "}},
+		} {
+			cases[name] = tc
+		}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			crh, cih := "", []string(nil)
+			items := []TItem{{ItemName: "Plant/Small", Value: TValue{Value: 1}}, {ItemName: "Plant/Counter", Value: tc.value}}
+			_, err := s.Write(context.Background(), items, &crh, &cih, "", nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, part := range append(tc.want, `"Plant/Counter"`, "int64", "uint64") {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("expected %q in the error: %v", part, err)
+				}
+			}
+		})
+	}
+}
+
+// TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes checks that values in range are sent
+// as before, with the type inferred as before, and that long holds what int can't.
+func TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes(t *testing.T) {
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Value: int(math.MaxInt32)}, `xsi:type="xsd:int">2147483647<`},
+		{TValue{Value: int(math.MinInt32)}, `xsi:type="xsd:int">-2147483648<`},
+		{TValue{Value: uint(math.MaxUint32)}, `xsi:type="xsd:unsignedInt">4294967295<`},
+		{TValue{Value: uint(0)}, `xsi:type="xsd:unsignedInt">0<`},
+		{TValue{Value: []int{math.MinInt32, math.MaxInt32}},
+			`<ns1:int>-2147483648</ns1:int><ns1:int>2147483647</ns1:int>`},
+		{TValue{Value: []uint{math.MaxUint32}}, `<ns1:unsignedInt>4294967295</ns1:unsignedInt>`},
+		{TValue{Type: "int", Value: int64(math.MaxInt32)}, `xsi:type="xsd:int">2147483647<`},
+		{TValue{Type: "unsignedInt", Value: uint64(math.MaxUint32)}, `xsi:type="xsd:unsignedInt">4294967295<`},
+		{TValue{Type: "int", Value: 2e9}, `xsi:type="xsd:int">2000000000<`},
+		{TValue{Value: int64(5_000_000_000)}, `xsi:type="xsd:long">5000000000<`},
+		{TValue{Value: uint64(5_000_000_000)}, `xsi:type="xsd:unsignedLong">5000000000<`},
+	} {
+		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value.Value, tc.value.Value, tc.want, got)
+		}
+	}
+}
+
+// TestWriteSendsStringsForIntegerTypesAsGiven checks that the range of int is not applied
+// to a string: it is the caller's own text.
+func TestWriteSendsStringsForIntegerTypesAsGiven(t *testing.T) {
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Type: "int", Value: "5000000000"}, `xsi:type="xsd:int">5000000000<`},
+		{TValue{Type: "ArrayOfInt", Value: []string{"5000000000"}}, `<ns1:int>5000000000</ns1:int>`},
+	} {
+		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value.Value, tc.value.Value, tc.want, got)
+		}
+	}
+}
+
+// TestWriteRangeCheckGoesOnAfterAnUnknownElement checks that an array element of an
+// unsupported type doesn't end the range check of the elements after it.
+func TestWriteRangeCheckGoesOnAfterAnUnknownElement(t *testing.T) {
+	if strconv.IntSize == 32 {
+		t.Skip("an int can't be out of range for int")
+	}
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("server contacted despite a value out of range")
+	})
+	defer ts.Close()
+
+	type unsupported struct{}
+	tooBig := int64(5_000_000_000)
+	crh, cih := "", []string(nil)
+	_, err := s.Write(context.Background(), []TItem{{ItemName: "Plant/Mixed", Value: TValue{
+		Type: "ArrayOfAnyType", Value: []interface{}{unsupported{}, int(tooBig)}}}}, &crh, &cih, "", nil)
+	if err == nil || !strings.Contains(err.Error(), "element 1") || !strings.Contains(err.Error(), "out of range for int ") {
+		t.Errorf("expected element 1 to be out of range, got: %v", err)
+	}
+}
+
+// TestWriteRejectsIntegersOutsideTheirType pins down the ranges of all eight integer types
+// (p. 23, section 2.7.1), for a single value and for an array element.
+func TestWriteRejectsIntegersOutsideTheirType(t *testing.T) {
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("server contacted despite a value out of range")
+	})
+	defer ts.Close()
+
+	beyondUint64 := new(big.Int).Lsh(big.NewInt(1), 64)
+	belowInt64 := new(big.Int).Sub(big.NewInt(math.MinInt64), big.NewInt(1))
+	cases := []struct {
+		typ, arrayType string // arrayType is empty where the specification defines none
+		limits         string
+		values         []interface{} // one beyond each limit, and other shapes of numbers
+	}{
+		{"byte", "ArrayOfByte", "(-128 to 127)", []interface{}{-129, 128, uint8(128), 128.0, float32(-129), big.NewInt(128)}},
+		{"unsignedByte", "", "(0 to 255)", []interface{}{-1, 256, int8(-1), 256.0}},
+		{"short", "ArrayOfShort", "(-32768 to 32767)", []interface{}{-32769, 32768, uint16(32768)}},
+		{"unsignedShort", "ArrayOfUnsignedShort", "(0 to 65535)", []interface{}{-1, 65536, int16(-1)}},
+		{"int", "ArrayOfInt", "(-2147483648 to 2147483647)",
+			[]interface{}{int64(math.MinInt32) - 1, int64(math.MaxInt32) + 1}},
+		{"unsignedInt", "ArrayOfUnsignedInt", "(0 to 4294967295)",
+			[]interface{}{-1, int64(math.MaxUint32) + 1}},
+		{"long", "ArrayOfLong", "(-9223372036854775808 to 9223372036854775807)",
+			[]interface{}{uint64(math.MaxInt64) + 1, belowInt64, float64(math.MaxInt64), 1e21}},
+		{"unsignedLong", "ArrayOfUnsignedLong", "(0 to 18446744073709551615)",
+			[]interface{}{-1, int64(math.MinInt64), beyondUint64, float64(math.MaxUint64)}},
+	}
+	for _, tc := range cases {
+		for _, value := range tc.values {
+			values := map[string]TValue{"scalar": {Type: tc.typ, Value: value}}
+			if tc.arrayType != "" {
+				values["element"] = TValue{Type: tc.arrayType, Value: []interface{}{0, value}}
+			}
+			for shape, written := range values {
+				t.Run(fmt.Sprintf("%s %s %T(%v)", tc.typ, shape, value, value), func(t *testing.T) {
+					crh, cih := "", []string(nil)
+					items := []TItem{{ItemName: "Plant/Small", Value: TValue{Value: 1}}, {ItemName: "Plant/Counter", Value: written}}
+					_, err := s.Write(context.Background(), items, &crh, &cih, "", nil)
+					if err == nil {
+						t.Fatal("expected an error")
+					}
+					want := []string{`"Plant/Counter"`, " is out of range for " + tc.typ + " " + tc.limits}
+					if shape == "element" {
+						want = append(want, "element 1")
+					}
+					for _, part := range want {
+						if !strings.Contains(err.Error(), part) {
+							t.Errorf("expected %q in the error: %v", part, err)
+						}
+					}
+					hint := tc.typ == "int" || tc.typ == "unsignedInt"
+					if got := strings.Contains(err.Error(), "pass it as int64 or uint64"); got != hint {
+						t.Errorf("expected the hint to use int64 or uint64: %t, got: %v", hint, err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestWriteSendsIntegersAtTheLimitsOfTheirType pins down that the limits of every integer
+// type, inferred or set, are sent as they are.
+func TestWriteSendsIntegersAtTheLimitsOfTheirType(t *testing.T) {
+	scalar := func(typ, text string) string { return `xsi:type="xsd:` + typ + `">` + text + `<` }
+	array := func(typ, low, high string) string {
+		return `<ns1:` + typ + `>` + low + `</ns1:` + typ + `><ns1:` + typ + `>` + high + `</ns1:` + typ + `>`
+	}
+	cases := []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Value: int8(math.MinInt8)}, scalar("byte", "-128")},
+		{TValue{Value: int8(math.MaxInt8)}, scalar("byte", "127")},
+		{TValue{Value: uint8(math.MaxUint8)}, scalar("unsignedByte", "255")},
+		{TValue{Value: int16(math.MinInt16)}, scalar("short", "-32768")},
+		{TValue{Value: uint16(math.MaxUint16)}, scalar("unsignedShort", "65535")},
+		{TValue{Value: int64(math.MinInt64)}, scalar("long", "-9223372036854775808")},
+		{TValue{Value: uint64(math.MaxUint64)}, scalar("unsignedLong", "18446744073709551615")},
+		{TValue{Value: []int8{math.MinInt8, math.MaxInt8}}, array("byte", "-128", "127")},
+		{TValue{Value: []int16{math.MinInt16, math.MaxInt16}}, array("short", "-32768", "32767")},
+		{TValue{Value: []uint16{0, math.MaxUint16}}, array("unsignedShort", "0", "65535")},
+		{TValue{Value: []int64{math.MinInt64, math.MaxInt64}},
+			array("long", "-9223372036854775808", "9223372036854775807")},
+		{TValue{Value: []uint64{0, math.MaxUint64}}, array("unsignedLong", "0", "18446744073709551615")},
+	}
+	for _, limits := range []struct {
+		typ, arrayType string
+		low, high      interface{}
+		lowText        string
+		highText       string
+	}{
+		{"byte", "ArrayOfByte", -128, 127, "-128", "127"},
+		{"unsignedByte", "", 0, 255, "0", "255"},
+		{"short", "ArrayOfShort", -32768, 32767, "-32768", "32767"},
+		{"unsignedShort", "ArrayOfUnsignedShort", 0, 65535, "0", "65535"},
+		{"int", "ArrayOfInt", int64(math.MinInt32), int64(math.MaxInt32), "-2147483648", "2147483647"},
+		{"unsignedInt", "ArrayOfUnsignedInt", 0, int64(math.MaxUint32), "0", "4294967295"},
+		{"long", "ArrayOfLong", int64(math.MinInt64), uint64(math.MaxInt64),
+			"-9223372036854775808", "9223372036854775807"},
+		{"unsignedLong", "ArrayOfUnsignedLong", 0, uint64(math.MaxUint64), "0", "18446744073709551615"},
+	} {
+		cases = append(cases,
+			struct {
+				value TValue
+				want  string
+			}{TValue{Type: limits.typ, Value: limits.low}, scalar(limits.typ, limits.lowText)},
+			struct {
+				value TValue
+				want  string
+			}{TValue{Type: limits.typ, Value: limits.high}, scalar(limits.typ, limits.highText)})
+		if limits.arrayType != "" {
+			cases = append(cases, struct {
+				value TValue
+				want  string
+			}{TValue{Type: limits.arrayType, Value: []interface{}{limits.low, limits.high}},
+				array(limits.typ, limits.lowText, limits.highText)})
+		}
+	}
+	for _, tc := range cases {
+		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
+			t.Errorf("%T(%v) as %q: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, got)
+		}
+	}
+}
+
+// TestWriteWholeFloatAsIntegerIsExact pins down that a whole float sent as an integer type is
+// written with all the digits of its value, not as the shortest text that reads back as the
+// same float, and that the range check judges that exact number.
+func TestWriteWholeFloatAsIntegerIsExact(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope(`<WriteResponse/>`)))
+	})
+	defer ts.Close()
+	write := func(value TValue) error {
+		body = nil
+		crh, cih := "", []string(nil)
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Plant/Counter", Value: value}}, &crh, &cih, "ns1", nil)
+		return err
+	}
+	arrayTypes := map[string]string{}
+	for arrayType, elemType := range arrayElementTypes {
+		arrayTypes[elemType] = arrayType
+	}
+	// slice returns a slice of value's own float type.
+	slice := func(value interface{}) interface{} {
+		if f, ok := value.(float32); ok {
+			return []float32{0, f}
+		}
+		return []float64{0, value.(float64)}
+	}
+	cases := []struct {
+		typ   string
+		value interface{}
+		want  string // empty if the value is out of range
+		exact string // the number an error names
+	}{}
+	add := func(typ string, value interface{}, inRange bool, text string) {
+		c := struct {
+			typ   string
+			value interface{}
+			want  string
+			exact string
+		}{typ: typ, value: value, exact: text}
+		if inRange {
+			c.want = text
+		}
+		cases = append(cases, c)
+	}
+	// The types whose limits and their neighbours both float types hold exactly.
+	for _, limits := range []struct {
+		typ       string
+		low, high int
+	}{
+		{"byte", -128, 127}, {"unsignedByte", 0, 255}, {"short", -32768, 32767}, {"unsignedShort", 0, 65535},
+	} {
+		for _, n := range []struct {
+			value   int
+			inRange bool
+		}{
+			{limits.low - 1, false}, {limits.low, true}, {limits.low + 1, true},
+			{limits.high - 1, true}, {limits.high, true}, {limits.high + 1, false},
+		} {
+			add(limits.typ, float32(n.value), n.inRange, strconv.Itoa(n.value))
+			add(limits.typ, float64(n.value), n.inRange, strconv.Itoa(n.value))
+		}
+	}
+	// int and unsignedInt: float64 holds the limits and their neighbours.
+	add("int", float64(-2147483649), false, "-2147483649")
+	add("int", float64(math.MinInt32), true, "-2147483648")
+	add("int", float64(-2147483647), true, "-2147483647")
+	add("int", float64(2147483646), true, "2147483646")
+	add("int", float64(math.MaxInt32), true, "2147483647")
+	add("int", float64(1<<31), false, "2147483648")
+	add("unsignedInt", float64(-1), false, "-1")
+	add("unsignedInt", float64(0), true, "0")
+	add("unsignedInt", float64(1), true, "1")
+	add("unsignedInt", float64(4294967294), true, "4294967294")
+	add("unsignedInt", float64(math.MaxUint32), true, "4294967295")
+	add("unsignedInt", float64(1<<32), false, "4294967296")
+	// Beyond that, the nearest floats on either side of each limit.
+	add("int", float32(-2147483904), false, "-2147483904")
+	add("int", float32(math.MinInt32), true, "-2147483648")
+	add("int", float32(-2147483520), true, "-2147483520")
+	add("int", float32(2147483520), true, "2147483520")
+	add("int", float32(1<<31), false, "2147483648")
+	add("unsignedInt", float32(-1), false, "-1")
+	add("unsignedInt", float32(4294967040), true, "4294967040")
+	add("unsignedInt", float32(1<<32), false, "4294967296")
+	add("long", float64(-9223372036854777856), false, "-9223372036854777856")
+	add("long", float64(math.MinInt64), true, "-9223372036854775808")
+	add("long", float64(-9223372036854774784), true, "-9223372036854774784")
+	add("long", float64(1<<60), true, "1152921504606846976")
+	add("long", float64(9223372036854774784), true, "9223372036854774784")
+	add("long", float64(1<<63), false, "9223372036854775808")
+	add("long", float32(-9223373136366403584), false, "-9223373136366403584")
+	add("long", float32(math.MinInt64), true, "-9223372036854775808")
+	add("long", float32(9223371487098961920), true, "9223371487098961920")
+	add("long", float32(1<<63), false, "9223372036854775808")
+	add("unsignedLong", float64(-1), false, "-1")
+	add("unsignedLong", float64(18446744073709549568), true, "18446744073709549568")
+	add("unsignedLong", float64(1<<64), false, "18446744073709551616")
+	add("unsignedLong", float32(-1), false, "-1")
+	add("unsignedLong", float32(18446742974197923840), true, "18446742974197923840")
+	add("unsignedLong", float32(1<<64), false, "18446744073709551616")
+	// Negative zero keeps its sign, which XML Schema allows for zero in every integer type.
+	add("int", math.Copysign(0, -1), true, "-0")
+	add("unsignedInt", float32(math.Copysign(0, -1)), true, "-0")
+
+	for _, tc := range cases {
+		shapes := map[string]TValue{"scalar": {Type: tc.typ, Value: tc.value}}
+		if arrayType := arrayTypes[tc.typ]; arrayType != "" {
+			shapes["slice"] = TValue{Type: arrayType, Value: slice(tc.value)}
+		}
+		for shape, written := range shapes {
+			t.Run(fmt.Sprintf("%s %s %T(%v)", tc.typ, shape, tc.value, tc.value), func(t *testing.T) {
+				err := write(written)
+				if tc.want == "" {
+					want := tc.exact + " is out of range for " + tc.typ
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("expected %q in an error, got %v", want, err)
+					}
+					if body != nil {
+						t.Error("server contacted")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := `xsi:type="xsd:` + tc.typ + `">` + tc.want + `<`
+				if shape == "slice" {
+					want = `<ns1:` + tc.typ + `>` + tc.want + `</ns1:` + tc.typ + `></ns1:Value>`
+				}
+				if !bytes.Contains(body, []byte(want)) {
+					t.Errorf("expected %s in %s", want, body)
+				}
+			})
+		}
+	}
+}
+
+// TestWriteFloatsNotForcedToAnIntegerKeepTheirForm pins down that only whole floats sent as
+// an integer type are written with all their digits.
+func TestWriteFloatsNotForcedToAnIntegerKeepTheirForm(t *testing.T) {
+	type celsius float64
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Value: float32(2147483520)}, `xsd:float">2.1474835e+09<`},
+		{TValue{Value: float64(1 << 60)}, `xsd:double">1.152921504606847e+18<`},
+		{TValue{Type: "decimal", Value: float32(2147483520)}, `xsd:decimal">2147483500<`},
+		{TValue{Type: "decimal", Value: float64(1 << 60)}, `xsd:decimal">1152921504606847000<`},
+		{TValue{Type: "string", Value: 1e21}, `xsd:string">1e+21<`},
+		{TValue{Type: "int", Value: 1234567.5}, `xsd:int">1.2345675e+06<`},
+		{TValue{Type: "int", Value: float32(0.1)}, `xsd:int">0.1<`},
+		{TValue{Type: "long", Value: celsius(1e21)}, `xsd:long">1e+21<`},
+		{TValue{Type: "ArrayOfDouble", Value: []float64{1 << 60}}, `<ns1:double>1.152921504606847e+18</ns1:double>`},
+		{TValue{Type: "ArrayOfAnyType", Value: []interface{}{float64(1 << 60)}}, `xsd:double">1.152921504606847e+18<`},
+	} {
+		if element := writtenValue(t, tc.value); !strings.Contains(element, tc.want) {
+			t.Errorf("%T(%v) as %q: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, element)
+		}
+	}
+}
+
+// requestElement is an element of a request as an XML processor sees it: names resolved to
+// their namespace, xsi:type resolved to the name of a type, and no prefixes left.
+type requestElement struct {
+	Name     xml.Name
+	Type     xml.Name          // xsi:type
+	Attrs    map[string]string // the other attributes, without namespace declarations; nil if none
+	Text     string
+	Children []requestElement
+}
+
+// parseRequest returns the element in the SOAP Body of request, after checking that it is
+// what SOAP 1.1 (section 4) asks for: an Envelope with an optional Header and one Body.
+func parseRequest(t *testing.T, request []byte) requestElement {
+	t.Helper()
+	decoder := xml.NewDecoder(bytes.NewReader(request))
+	var parse func(start xml.StartElement, prefixes map[string]string) requestElement
+	parse = func(start xml.StartElement, outer map[string]string) requestElement {
+		element := requestElement{Name: start.Name}
+		prefixes := map[string]string{}
+		for prefix, space := range outer {
+			prefixes[prefix] = space
+		}
+		typeName := ""
+		for _, attr := range start.Attr {
+			switch {
+			case attr.Name.Space == "xmlns":
+				prefixes[attr.Name.Local] = attr.Value
+			case attr.Name == xml.Name{Local: "xmlns"}:
+				prefixes[""] = attr.Value
+			case attr.Name == xml.Name{Space: "http://www.w3.org/2001/XMLSchema-instance", Local: "type"}:
+				typeName = attr.Value
+			case attr.Name.Space != "":
+				t.Errorf("unexpected attribute %v on <%s>", attr.Name, start.Name.Local)
+			default:
+				if element.Attrs == nil {
+					element.Attrs = map[string]string{}
+				}
+				if _, twice := element.Attrs[attr.Name.Local]; twice {
+					t.Errorf("attribute %s occurs twice on <%s>", attr.Name.Local, start.Name.Local)
+				}
+				element.Attrs[attr.Name.Local] = attr.Value
+			}
+		}
+		if typeName != "" {
+			prefix, local, found := strings.Cut(typeName, ":")
+			if !found {
+				prefix, local = "", prefix
+			}
+			element.Type = xml.Name{Space: prefixes[prefix], Local: local}
+		}
+		for {
+			token, err := decoder.Token()
+			if err != nil {
+				t.Fatalf("%v in: %s", err, request)
+			}
+			switch token := token.(type) {
+			case xml.StartElement:
+				element.Children = append(element.Children, parse(token, prefixes))
+			case xml.CharData:
+				element.Text += string(token)
+			case xml.EndElement:
+				return element
+			}
+		}
+	}
+	// The declaration names the encoding that the Content-Type header names, see
+	// DefaultContentType.
+	token, err := decoder.Token()
+	if declaration, ok := token.(xml.ProcInst); err != nil || !ok || declaration.Target != "xml" ||
+		!strings.Contains(string(declaration.Inst), `encoding="UTF-8"`) {
+		t.Errorf("expected an XML declaration with the encoding UTF-8 (%v) in: %s", err, request)
+	}
+	for ; ; token, err = decoder.Token() {
+		if err != nil {
+			t.Fatalf("no element (%v) in: %s", err, request)
+		}
+		if text, ok := token.(xml.CharData); ok && strings.TrimSpace(string(text)) != "" {
+			t.Errorf("unexpected text %q before the envelope: %s", text, request)
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		const soap = "http://schemas.xmlsoap.org/soap/envelope/"
+		envelope := parse(start, nil)
+		parts := envelope.Children
+		if len(parts) == 2 && parts[0].Name == (xml.Name{Space: soap, Local: "Header"}) && len(parts[0].Children) == 0 {
+			parts = parts[1:]
+		}
+		if envelope.Name != (xml.Name{Space: soap, Local: "Envelope"}) || len(parts) != 1 ||
+			parts[0].Name != (xml.Name{Space: soap, Local: "Body"}) || len(parts[0].Children) != 1 {
+			t.Fatalf("expected one element in the Body of a SOAP 1.1 envelope, got: %s", request)
+		}
+		// Neither has attributes of its own, only namespace declarations, or text.
+		for _, element := range []requestElement{envelope, parts[0]} {
+			if element.Attrs != nil || strings.TrimSpace(element.Text) != "" {
+				t.Errorf("unexpected attributes %v or text %q in <%s> of: %s", element.Attrs, element.Text, element.Name.Local, request)
+			}
+		}
+		if rest, err := decoder.Token(); err != io.EOF {
+			t.Errorf("expected nothing after the envelope, got %v, %v in: %s", rest, err, request)
+		}
+		return parts[0].Children[0]
+	}
+}
+
+// requestServer answers every request with an empty response of the called operation. The
+// returned function parses the last request.
+func requestServer(t *testing.T) (*Server, func(t *testing.T) requestElement) {
+	t.Helper()
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		action := strings.Trim(r.Header.Get("SOAPAction"), `"`)
+		operation := action[strings.LastIndex(action, "/")+1:]
+		_, _ = w.Write([]byte(soapEnvelope("<" + operation + "Response/>")))
+	})
+	t.Cleanup(ts.Close)
+	return s, func(t *testing.T) requestElement {
+		t.Helper()
+		return parseRequest(t, body)
+	}
+}
+
+// TestRequestsCarryEveryArgument compares the whole request of every operation with the
+// elements and attributes that the specification's WSDL (p. 83 to 94) defines for the
+// arguments given, for all of them set and for as few as possible. An attribute under a
+// wrong name, an argument that is dropped or two that are swapped would ask the server for
+// something else than the caller did, and mostly without an error.
+func TestRequestsCarryEveryArgument(t *testing.T) {
+	ctx := context.Background()
+	type attrs = map[string]string
+	opc := func(local string) xml.Name {
+		return xml.Name{Space: "http://opcfoundation.org/webservices/XMLDA/1.0/", Local: local}
+	}
+	xsd := func(local string) xml.Name {
+		return xml.Name{Space: "http://www.w3.org/2001/XMLSchema", Local: local}
+	}
+	options := map[string]interface{}{"ReturnItemTime": true, "ReturnErrorText": false}
+	allOptions := requestElement{Name: opc("Options"), Attrs: attrs{"ReturnItemTime": "true", "ReturnErrorText": "false",
+		"ClientRequestHandle": "crh1", "LocaleID": "de-DE"}}
+	fewOptions := requestElement{Name: opc("Options"), Attrs: attrs{"ClientRequestHandle": "crh1"}}
+	reply := time.Date(2026, 9, 25, 12, 0, 0, 250_000_000, time.UTC)
+
+	cases := []struct {
+		name, localeID string
+		call           func(s *Server, crh *string, cih *[]string) error
+		want           requestElement
+	}{
+		{"GetStatus", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.GetStatus(ctx, crh, "ns1")
+			return err
+		}, requestElement{Name: opc("GetStatus"), Attrs: attrs{"LocaleID": "de-DE", "ClientRequestHandle": "crh1"}}},
+
+		{"Read", "de-DE", func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Read(ctx, []TItem{
+				{ItemName: "Power", ItemPath: "Plant/A", MaxAge: MaxAgeMillis(500)},
+				{ItemName: "Mode"},
+			}, crh, cih, "ns1", map[string]interface{}{"ReturnItemTime": true, "ReturnErrorText": false, "MaxAge": 2000})
+			return err
+		}, requestElement{Name: opc("Read"), Children: []requestElement{allOptions,
+			{Name: opc("ItemList"), Attrs: attrs{"MaxAge": "2000"}, Children: []requestElement{
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Power", "ItemPath": "Plant/A", "ClientItemHandle": "h0", "MaxAge": "500"}},
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Mode", "ClientItemHandle": "h1"}},
+			}}}}},
+		{"Read with little", "", func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Read(ctx, []TItem{{ItemName: "Power"}, {ItemName: "Mode"}}, crh, cih, "", nil)
+			return err
+		}, requestElement{Name: opc("Read"), Children: []requestElement{fewOptions,
+			{Name: opc("ItemList"), Children: []requestElement{
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Power", "ClientItemHandle": "h0"}},
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Mode", "ClientItemHandle": "h1"}},
+			}}}}},
+
+		{"Write", "de-DE", func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Write(ctx, []TItem{
+				{ItemName: "Setpoint", ItemPath: "Plant/A", Value: TValue{Value: 2.5}},
+				{ItemName: "Limits", Value: TValue{Value: []int{1, 2}}},
+			}, crh, cih, "ns1", options)
+			return err
+		}, requestElement{Name: opc("Write"), Attrs: attrs{"ReturnValuesOnReply": "true"}, Children: []requestElement{allOptions,
+			{Name: opc("ItemList"), Children: []requestElement{
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Setpoint", "ItemPath": "Plant/A", "ClientItemHandle": "h0"},
+					Children: []requestElement{{Name: opc("Value"), Type: xsd("double"), Text: "2.5"}}},
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Limits", "ClientItemHandle": "h1"},
+					Children: []requestElement{{Name: opc("Value"), Type: opc("ArrayOfInt"),
+						Children: []requestElement{{Name: opc("int"), Text: "1"}, {Name: opc("int"), Text: "2"}}}}},
+			}}}}},
+
+		{"Browse", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.Browse(ctx, "Plant/A", crh, "ns1", TBrowseOptions{
+				ItemName: "Pumps", ClientRequestHandle: "ignored", ContinuationPoint: "cp7", MaxElementsReturned: 50,
+				BrowseFilter: "branch", ElementNameFilter: "P*", VendorFilter: "v1",
+				ReturnAllProperties: true, ReturnPropertyValues: true, ReturnErrorText: true})
+			return err
+		}, requestElement{Name: opc("Browse"), Attrs: attrs{"LocaleID": "de-DE", "ClientRequestHandle": "crh1",
+			"ItemPath": "Plant/A", "ItemName": "Pumps", "ContinuationPoint": "cp7", "MaxElementsReturned": "50",
+			"BrowseFilter": "branch", "ElementNameFilter": "P*", "VendorFilter": "v1",
+			"ReturnAllProperties": "true", "ReturnPropertyValues": "true", "ReturnErrorText": "true"}}},
+		// The specification doesn't ask for the empty and default attributes; that they are
+		// sent at all is a pin of the present behaviour.
+		{"Browse with little", "", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.Browse(ctx, "", crh, "", TBrowseOptions{})
+			return err
+		}, requestElement{Name: opc("Browse"), Attrs: attrs{"ClientRequestHandle": "crh1",
+			"ItemPath": "", "ItemName": "", "ContinuationPoint": "", "MaxElementsReturned": "0",
+			"ElementNameFilter": "", "VendorFilter": "",
+			"ReturnAllProperties": "false", "ReturnPropertyValues": "false", "ReturnErrorText": "false"}}},
+
+		// The xsi:type of the list and its items, which the schema allows but doesn't need, and
+		// the empty ItemPath of the list are pins as well.
+		{"Subscribe", "de-DE", func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Subscribe(ctx, []TItem{
+				{ItemName: "Power", ItemPath: "Plant/A", DeadBand: 2.5, RequestedSamplingRate: 1500, EnableBuffering: true},
+				{ItemName: "Mode"},
+			}, crh, cih, "ns1", true, 5000, options)
+			return err
+		}, requestElement{Name: opc("Subscribe"), Attrs: attrs{"ReturnValuesOnReply": "true", "SubscriptionPingRate": "5000"},
+			Children: []requestElement{allOptions,
+				{Name: opc("ItemList"), Type: opc("SubscribeRequestItemList"), Attrs: attrs{"ItemPath": ""}, Children: []requestElement{
+					{Name: opc("Items"), Type: opc("SubscribeRequestItem"), Attrs: attrs{"ItemName": "Power", "ItemPath": "Plant/A",
+						"ClientItemHandle": "h0", "Deadband": "2.5", "RequestedSamplingRate": "1500", "EnableBuffering": "true"}},
+					{Name: opc("Items"), Type: opc("SubscribeRequestItem"), Attrs: attrs{"ItemName": "Mode",
+						"ClientItemHandle": "h1", "Deadband": "0", "RequestedSamplingRate": "0", "EnableBuffering": "false"}},
+				}}}}},
+		{"Subscribe with little", "", func(s *Server, crh *string, cih *[]string) error {
+			*cih = []string{"h0"}
+			_, err := s.Subscribe(ctx, []TItem{{ItemName: "Power"}}, crh, cih, "", false, 0, nil)
+			return err
+		}, requestElement{Name: opc("Subscribe"), Attrs: attrs{"ReturnValuesOnReply": "false", "SubscriptionPingRate": "0"},
+			Children: []requestElement{fewOptions,
+				{Name: opc("ItemList"), Type: opc("SubscribeRequestItemList"), Attrs: attrs{"ItemPath": ""}, Children: []requestElement{
+					{Name: opc("Items"), Type: opc("SubscribeRequestItem"), Attrs: attrs{"ItemName": "Power",
+						"ClientItemHandle": "h0", "Deadband": "0", "RequestedSamplingRate": "0", "EnableBuffering": "false"}},
+				}}}}},
+
+		{"SubscriptionPolledRefresh", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 1000, "ns1", crh, options, TServerTime{ServerTime: reply})
+			return err
+		}, requestElement{Name: opc("SubscriptionPolledRefresh"),
+			Attrs:    attrs{"HoldTime": "2026-09-25T12:00:01.25Z", "WaitTime": "500", "ReturnAllItems": "false"},
+			Children: []requestElement{allOptions, {Name: opc("ServerSubHandles"), Text: "sub1"}}}},
+
+		{"SubscriptionCancel", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.SubscriptionCancel(ctx, "sub1", "ns1", crh)
+			return err
+		}, requestElement{Name: opc("SubscriptionCancel"), Attrs: attrs{"ServerSubHandle": "sub1", "ClientRequestHandle": "crh1"}}},
+
+		{"GetProperties", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.GetProperties(ctx, []TItem{{ItemName: "Power", ItemPath: "Plant/A"}, {ItemName: "Mode"}}, TPropertyOptions{
+				ReturnAllProperties: true, PropertyNames: []string{"accessRights", "euType"},
+				ReturnPropertyValues: true, ReturnErrorText: true}, crh, "ns1")
+			return err
+		}, requestElement{Name: opc("GetProperties"), Attrs: attrs{"LocaleID": "de-DE", "ClientRequestHandle": "crh1",
+			"ReturnAllProperties": "true", "ReturnPropertyValues": "true", "ReturnErrorText": "true"},
+			Children: []requestElement{
+				{Name: opc("ItemIDs"), Attrs: attrs{"ItemName": "Power", "ItemPath": "Plant/A"}},
+				{Name: opc("ItemIDs"), Attrs: attrs{"ItemName": "Mode", "ItemPath": ""}}, // the empty one is a pin
+				{Name: opc("PropertyNames"), Text: "accessRights"},
+				{Name: opc("PropertyNames"), Text: "euType"},
+			}}},
+		{"GetProperties with little", "", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.GetProperties(ctx, nil, TPropertyOptions{}, crh, "")
+			return err
+		}, requestElement{Name: opc("GetProperties"), Attrs: attrs{"ClientRequestHandle": "crh1",
+			"ReturnAllProperties": "false", "ReturnPropertyValues": "false", "ReturnErrorText": "false"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, request := requestServer(t)
+			s.LocaleID = tc.localeID
+			crh, cih := "crh1", []string{"h0", "h1"}
+			if err := tc.call(s, &crh, &cih); err != nil {
+				t.Fatal(err)
+			}
+			if got := request(t); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("expected the request\n%+v, got\n%+v", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestBrowseAndGetPropertiesSendEachFlagAlone checks the boolean attributes of both
+// requests one at a time, as only that tells them apart (WSDL, p. 93 and 94).
+func TestBrowseAndGetPropertiesSendEachFlagAlone(t *testing.T) {
+	flags := []string{"ReturnAllProperties", "ReturnPropertyValues", "ReturnErrorText"}
+	for i, flag := range flags {
+		check := func(t *testing.T, got requestElement) {
+			t.Helper()
+			for _, name := range flags {
+				if want := strconv.FormatBool(name == flag); got.Attrs[name] != want {
+					t.Errorf("only %s is set: expected %s=%q, got %q", flag, name, want, got.Attrs[name])
+				}
+			}
+		}
+		t.Run("Browse "+flag, func(t *testing.T) {
+			s, request := requestServer(t)
+			crh := ""
+			if _, err := s.Browse(context.Background(), "", &crh, "", TBrowseOptions{
+				ReturnAllProperties: i == 0, ReturnPropertyValues: i == 1, ReturnErrorText: i == 2}); err != nil {
+				t.Fatal(err)
+			}
+			check(t, request(t))
+		})
+		t.Run("GetProperties "+flag, func(t *testing.T) {
+			s, request := requestServer(t)
+			crh := ""
+			if _, err := s.GetProperties(context.Background(), nil, TPropertyOptions{
+				ReturnAllProperties: i == 0, ReturnPropertyValues: i == 1, ReturnErrorText: i == 2}, &crh, ""); err != nil {
+				t.Fatal(err)
+			}
+			check(t, request(t))
+		})
+	}
+}
+
+// TestRequestsWithEmptyNames pins which empty texts are sent as an empty attribute and which
+// are left out. Both are valid, as the attributes are optional (WSDL, p. 85 to 94), and
+// nothing documents the difference except for the ItemPath, see TestWriteSendsItemPath. An
+// item addressed by its path alone therefore has no ItemName.
+func TestRequestsWithEmptyNames(t *testing.T) {
+	ctx := context.Background()
+	items := []TItem{{ItemPath: "Plant/A", Value: TValue{Value: 1}}}
+	itemOf := func(request requestElement) requestElement { return request.Children[1].Children[0] }
+	for name, tc := range map[string]struct {
+		call func(s *Server, crh *string, cih *[]string) error
+		of   func(request requestElement) requestElement
+		want map[string]string
+	}{
+		"Read": {func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Read(ctx, items, crh, cih, "", nil)
+			return err
+		}, itemOf, map[string]string{"ItemPath": "Plant/A", "ClientItemHandle": ""}},
+		"Write": {func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Write(ctx, items, crh, cih, "", nil)
+			return err
+		}, itemOf, map[string]string{"ItemPath": "Plant/A", "ClientItemHandle": ""}},
+		"Subscribe": {func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Subscribe(ctx, items, crh, cih, "", false, 0, nil)
+			return err
+		}, itemOf, map[string]string{"ItemPath": "Plant/A", "ClientItemHandle": "",
+			"Deadband": "0", "RequestedSamplingRate": "0", "EnableBuffering": "false"}},
+		"GetProperties": {func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, crh, "")
+			return err
+		}, func(request requestElement) requestElement { return request.Children[0] },
+			map[string]string{"ItemPath": "Plant/A", "ItemName": ""}},
+		"SubscriptionCancel": {func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.SubscriptionCancel(ctx, "", "", crh)
+			return err
+		}, func(request requestElement) requestElement { return request },
+			map[string]string{"ServerSubHandle": "", "ClientRequestHandle": "crh1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, request := requestServer(t)
+			crh, cih := "crh1", []string{""}
+			if err := tc.call(s, &crh, &cih); err != nil {
+				t.Fatal(err)
+			}
+			if got := tc.of(request(t)).Attrs; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("expected the attributes %v, got %v", tc.want, got)
+			}
+		})
 	}
 }

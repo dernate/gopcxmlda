@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"math"
 	"math/big"
 	"net/http"
 	"net/url"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +46,56 @@ func TestMalformedResponseBodyIsAnError(t *testing.T) {
 	crh := ""
 	if _, err := s.GetStatus(context.Background(), &crh, ""); err == nil {
 		t.Fatal("expected an error for a truncated response body")
+	}
+}
+
+// TestResponseCutOffInTransitIsAnError checks a connection that breaks within the body:
+// nothing is returned, and the HTTP status stays part of the error next to the cause.
+func TestResponseCutOffInTransitIsAnError(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusInternalServerError} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			body := soapEnvelope(`<GetStatusResponse><GetStatusResult ServerState="running"/></GetStatusResponse>`)
+			s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				// The document itself is complete, only the announced length isn't reached.
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
+			})
+			defer ts.Close()
+			crh := ""
+			response, err := s.GetStatus(context.Background(), &crh, "")
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("expected io.ErrUnexpectedEOF, got: %v", err)
+			}
+			if err != nil && status != http.StatusOK && !strings.Contains(err.Error(), "500") {
+				t.Errorf("expected the status in the error, got: %v", err)
+			}
+			if !reflect.DeepEqual(response, TGetStatus{}) {
+				t.Errorf("expected a zero result, got %+v", response)
+			}
+		})
+	}
+}
+
+// TestUnexpectedStatusKeepsAUsableResponse checks a complete response with a status other
+// than 200: the status is an error, but what the server sent is returned as well, as the
+// README says in "Redirects". Redirects and status 101 are the exceptions, see
+// TestRedirectIsAnErrorAndNotFollowed and TestSwitchingProtocolsIsAnErrorWithoutReading.
+func TestUnexpectedStatusKeepsAUsableResponse(t *testing.T) {
+	for _, status := range []int{http.StatusCreated, http.StatusInternalServerError} {
+		s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(soapEnvelope(`<GetStatusResponse><GetStatusResult ServerState="failed"/></GetStatusResponse>`)))
+		})
+		crh := ""
+		response, err := s.GetStatus(context.Background(), &crh, "")
+		ts.Close()
+		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(status)) {
+			t.Errorf("expected an error naming the status %d, got: %v", status, err)
+		}
+		if got := response.Response.Result.ServerState; got != "failed" {
+			t.Errorf("status %d: expected the ServerState of the response, got %q", status, got)
+		}
 	}
 }
 
@@ -109,6 +162,18 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 	cases := map[string]func() error{
 		"GetStatus nil request handle": func() error { _, err := s.GetStatus(ctx, nil, ""); return err },
 		"Read nil request handle":      func() error { _, err := s.Read(ctx, items, nil, noHandles(), "", nil); return err },
+		"Read nil request handle, item handles given": func() error {
+			_, err := s.Read(ctx, items[:1], nil, oneHandle(), "", nil)
+			return err
+		},
+		"Write nil request handle, item handles given": func() error {
+			_, err := s.Write(ctx, items[:1], nil, oneHandle(), "", nil)
+			return err
+		},
+		"Subscribe nil request handle, item handles given": func() error {
+			_, err := s.Subscribe(ctx, items[:1], nil, oneHandle(), "", false, 0, nil)
+			return err
+		},
 		"Read nil item handles":        func() error { _, err := s.Read(ctx, items, crh(), nil, "", nil); return err },
 		"Read mismatched item handles": func() error { _, err := s.Read(ctx, items, crh(), oneHandle(), "", nil); return err },
 		"Read invalid MaxAge": func() error {
@@ -169,6 +234,7 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 		"deadband -Inf":             {ItemName: "A", DeadBand: math.Inf(-1)},
 		"deadband NaN":              {ItemName: "A", DeadBand: math.NaN()},
 		"negative deadband":         {ItemName: "A", DeadBand: -5},
+		"deadband just below 0":     {ItemName: "A", DeadBand: -0.5},
 		"deadband over 100":         {ItemName: "A", DeadBand: 150},
 	} {
 		cases["Subscribe "+name] = func() error {
@@ -235,6 +301,201 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 	}
 }
 
+// TestArgumentErrorsSayWhatIsWrong checks that the error for an invalid argument names the
+// argument and, if there are several items, the item: a caller who writes or subscribes to
+// hundreds of them has to find the one.
+func TestArgumentErrorsSayWhatIsWrong(t *testing.T) {
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("server contacted for %s despite invalid arguments", r.Header.Get("SOAPAction"))
+	})
+	defer ts.Close()
+	ctx := context.Background()
+	read := func(crh *string, cih *[]string, maxAge *int, options map[string]interface{}) error {
+		_, err := s.Read(ctx, []TItem{{ItemName: "Plant/First"}, {ItemName: "Plant/Second", MaxAge: maxAge}}, crh, cih, "", options)
+		return err
+	}
+	write := func(value TValue) error {
+		crh, cih := "", []string(nil)
+		_, err := s.Write(ctx, []TItem{{ItemName: "Plant/First", Value: TValue{Value: 1}}, {ItemName: "Plant/Second", Value: value}},
+			&crh, &cih, "", nil)
+		return err
+	}
+	crh, one, none := "crh1", []string{"h0"}, []string(nil)
+	getStatus := func(s *Server, crh *string) error { _, err := s.GetStatus(ctx, crh, ""); return err }
+	for name, tc := range map[string]struct {
+		err  error
+		want []string
+	}{
+		"no URL":                   {getStatus(&Server{}, &crh), []string{"Server.Url"}},
+		"nil request handle":       {getStatus(s, nil), []string{"ClientRequestHandle"}},
+		"Read nil request handle":  {read(nil, &none, nil, nil), []string{"ClientRequestHandle"}},
+		"nil item handles":         {read(&crh, nil, nil, nil), []string{"ClientItemHandles"}},
+		"number of item handles":   {read(&crh, &one, nil, nil), []string{"got 1 ClientItemHandles for 2 items"}},
+		"MaxAge of an item":        {read(&crh, &none, MaxAgeMillis(-1), nil), []string{"MaxAge -1", `"Plant/Second"`}},
+		"MaxAge out of range":      {read(&crh, &none, nil, map[string]interface{}{"MaxAge": -7}), []string{`"MaxAge"`, "-7"}},
+		"MaxAge fraction":          {read(&crh, &none, nil, map[string]interface{}{"MaxAge": 2.5}), []string{`"MaxAge"`, "2.5"}},
+		"MaxAge text":              {read(&crh, &none, nil, map[string]interface{}{"MaxAge": "soon"}), []string{`"MaxAge"`, `"soon"`}},
+		"MaxAge type":              {read(&crh, &none, nil, map[string]interface{}{"MaxAge": true}), []string{`"MaxAge"`, "bool"}},
+		"no value":                 {write(TValue{Type: "int"}), []string{`"Plant/Second"`, "nil"}},
+		"value of an unknown type": {write(TValue{Value: complex64(1)}), []string{`"Plant/Second"`, "complex64"}},
+		"single value as array":    {write(TValue{Type: "ArrayOfInt", Value: 5}), []string{`"Plant/Second"`, "ArrayOfInt"}},
+		"slice as single value":    {write(TValue{Type: "short", Value: []int{5}}), []string{`"Plant/Second"`, "[]int", "short"}},
+		"no decimal":               {write(TValue{Type: "decimal", Value: math.Inf(1)}), []string{`"Plant/Second"`, "decimal"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(tc.err.Error(), want) {
+					t.Errorf("expected %q in the error, got: %v", want, tc.err)
+				}
+			}
+		})
+	}
+}
+
+// TestUnusableURLIsReportedAsSuch checks that a Server.Url no request can be made for is
+// the error the caller gets, not a missing response.
+func TestUnusableURLIsReportedAsSuch(t *testing.T) {
+	s := &Server{Url: &url.URL{Scheme: "http", Host: "opc server.invalid"}}
+	crh := ""
+	_, err := s.GetStatus(context.Background(), &crh, "")
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) || urlErr.Op != "parse" {
+		t.Errorf("expected a *url.Error for the host, got: %v", err)
+	}
+}
+
+// TestFailedCancelIsNeverASuccess checks that SubscriptionCancel returns false whenever it
+// returns an error, also if nothing was sent: a caller who only looks at the bool would
+// otherwise leave the subscription open.
+func TestFailedCancelIsNeverASuccess(t *testing.T) {
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) { t.Error("server contacted") })
+	defer ts.Close()
+	crh := "crh1"
+	for name, cancel := range map[string]func() (bool, error){
+		"nil request handle":  func() (bool, error) { return s.SubscriptionCancel(context.Background(), "sub1", "", nil) },
+		"text XML can't have": func() (bool, error) { return s.SubscriptionCancel(context.Background(), "sub\x00", "", &crh) },
+		"no URL":              func() (bool, error) { return (&Server{}).SubscriptionCancel(context.Background(), "sub1", "", &crh) },
+	} {
+		if ok, err := cancel(); ok || err == nil {
+			t.Errorf("%s: expected false and an error, got %t, %v", name, ok, err)
+		}
+	}
+}
+
+// TestReturnedErrorsAreLogged checks the README's promise ("Responses, HTTP and logging")
+// that the errors the methods return are also written to the standard log package, for
+// arguments that are refused, for a response that is no answer and for a SOAP fault. A call
+// without an error logs nothing.
+func TestReturnedErrorsAreLogged(t *testing.T) {
+	var logged strings.Builder
+	out := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(out)
+
+	ctx := context.Background()
+	items := []TItem{{ItemName: "A", Value: TValue{Value: 1}}}
+	// Each call is made with the given request handle, namespace and options.
+	calls := map[string]func(s *Server, crh *string, namespace string, options map[string]interface{}) error{
+		"GetStatus": func(s *Server, crh *string, namespace string, _ map[string]interface{}) error {
+			_, err := s.GetStatus(ctx, crh, namespace)
+			return err
+		},
+		"Read": func(s *Server, crh *string, namespace string, options map[string]interface{}) error {
+			_, err := s.Read(ctx, items, crh, new([]string), namespace, options)
+			return err
+		},
+		"Write": func(s *Server, crh *string, namespace string, options map[string]interface{}) error {
+			_, err := s.Write(ctx, items, crh, new([]string), namespace, options)
+			return err
+		},
+		"Browse": func(s *Server, crh *string, namespace string, _ map[string]interface{}) error {
+			_, err := s.Browse(ctx, "", crh, namespace, TBrowseOptions{})
+			return err
+		},
+		"Subscribe": func(s *Server, crh *string, namespace string, options map[string]interface{}) error {
+			_, err := s.Subscribe(ctx, items, crh, new([]string), namespace, false, 0, options)
+			return err
+		},
+		"SubscriptionPolledRefresh": func(s *Server, crh *string, namespace string, options map[string]interface{}) error {
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, namespace, crh, options, TServerTime{})
+			return err
+		},
+		"SubscriptionCancel": func(s *Server, crh *string, namespace string, _ map[string]interface{}) error {
+			_, err := s.SubscriptionCancel(ctx, "sub1", namespace, crh)
+			return err
+		},
+		"GetProperties": func(s *Server, crh *string, namespace string, _ map[string]interface{}) error {
+			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, crh, namespace)
+			return err
+		},
+	}
+	// Not a closed server: one of the servers below could get its port.
+	unreachable := &Server{Url: &url.URL{Scheme: "http", Host: "opc.invalid"}}
+	unreachable.Client = &http.Client{Transport: refusingTransport{}}
+	for operation, call := range calls {
+		crh := "crh1"
+		fault := bodyServer(t, `<Fault><faultcode>E_FAIL</faultcode></Fault>`)
+		answer := bodyServer(t, `<`+operation+`Response/>`)
+		for _, tc := range []struct {
+			name      string
+			s         *Server
+			crh       *string
+			namespace string
+			options   map[string]interface{}
+			fails     bool
+		}{
+			{"nil request handle", answer, nil, "", nil, true},
+			{"text XML can't have", answer, &crh, "a\x00b", nil, true},
+			{"option key", answer, &crh, "", map[string]interface{}{"no name": 1}, true},
+			{"two equal option keys", answer, &crh, "", map[string]interface{}{"A": 1, "A ": 2}, true},
+			{"no connection", unreachable, &crh, "", nil, true},
+			{"no answer", bodyServer(t, `<Something/>`), &crh, "", nil, true},
+			{"broken XML", bodyServer(t, `<Something>`), &crh, "", nil, true},
+			{"fault", fault, &crh, "", nil, true},
+			{"answer", answer, &crh, "", nil, false},
+		} {
+			switch operation {
+			case "GetStatus", "Browse", "SubscriptionCancel", "GetProperties":
+				if tc.options != nil {
+					continue // they take no options map
+				}
+			}
+			logged.Reset()
+			err := call(tc.s, tc.crh, tc.namespace, tc.options)
+			if (err != nil) != tc.fails {
+				t.Errorf("%s, %s: unexpected error %v", operation, tc.name, err)
+				continue
+			}
+			got := logged.String()
+			if err == nil && got != "" {
+				t.Errorf("%s, %s: expected nothing to be logged, got %q", operation, tc.name, got)
+			}
+			if err != nil && (!strings.Contains(got, err.Error()) || !strings.Contains(got, operation+":")) {
+				t.Errorf("%s, %s: expected the operation and %q in the log, got %q", operation, tc.name, err, got)
+			}
+		}
+	}
+
+	// The invalid handles are found last, after everything else has been logged.
+	s := bodyServer(t, `<SubscriptionPolledRefreshResponse><InvalidServerSubHandles>sub1</InvalidServerSubHandles></SubscriptionPolledRefreshResponse>`)
+	crh := "crh1"
+	logged.Reset()
+	_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, nil, TServerTime{})
+	if got := logged.String(); err == nil || !strings.Contains(got, err.Error()) || !strings.Contains(got, "SubscriptionPolledRefresh:") {
+		t.Errorf("invalid handle: expected the operation and %q in the log, got %q", err, got)
+	}
+}
+
+// refusingTransport is a http.RoundTripper that never reaches a server.
+type refusingTransport struct{}
+
+func (refusingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("connection refused")
+}
+
 func TestNilServerAndUnknownActionAreRejected(t *testing.T) {
 	var nilServer *Server
 	if _, err := send(context.Background(), nilServer, "", "GetStatus"); err == nil {
@@ -276,15 +537,118 @@ func TestGenerateClientHandles(t *testing.T) {
 		t.Fatalf("expected a 16-char handle and 3 item handles, got %q %q", crh, handles)
 	}
 	seen := map[string]bool{}
-	for _, h := range handles {
+	for i, h := range handles {
 		if seen[h] {
 			t.Fatalf("duplicate item handle %q in %q", h, handles)
 		}
 		seen[h] = true
+		if !strings.HasSuffix(h, "_"+strconv.Itoa(i)) {
+			t.Errorf("expected item handle %d to end with its index, got %q", i, h)
+		}
 	}
 	other, _, _ := GenerateClientHandles(0)
 	if other == crh {
 		t.Fatal("expected two calls to produce different request handles")
+	}
+}
+
+// TestGeneratedHandlesAreSentAndReturned checks for every operation that the handles it
+// generates are the ones it sends: the caller finds the items of a response by them, and so
+// needs them back. Each kind of handle is only generated if the caller supplied none.
+func TestGeneratedHandlesAreSentAndReturned(t *testing.T) {
+	ctx := context.Background()
+	items := []TItem{{ItemName: "A", Value: TValue{Value: 1}}, {ItemName: "B", Value: TValue{Value: 2}}}
+
+	withItems := map[string]func(s *Server, crh *string, cih *[]string) error{
+		"Read": func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Read(ctx, items, crh, cih, "", nil)
+			return err
+		},
+		"Write": func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Write(ctx, items, crh, cih, "", nil)
+			return err
+		},
+		"Subscribe": func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Subscribe(ctx, items, crh, cih, "", false, 0, nil)
+			return err
+		},
+	}
+	for name, call := range withItems {
+		for _, tc := range []struct {
+			name string
+			crh  string
+			cih  []string
+		}{
+			{"none given", "", nil},
+			{"empty item handles", "", []string{}},
+			{"request handle given", "mine", nil},
+			{"item handles given", "", []string{"a", "b"}},
+			{"both given", "mine", []string{"a", "b"}},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				s, request := requestServer(t)
+				crh, cih := tc.crh, tc.cih
+				if err := call(s, &crh, &cih); err != nil {
+					t.Fatal(err)
+				}
+				if tc.crh != "" && crh != tc.crh || len(tc.cih) > 0 && !reflect.DeepEqual(cih, tc.cih) {
+					t.Errorf("expected the given handles to be kept, got %q %q", crh, cih)
+				}
+				if crh == "" || len(cih) != 2 || cih[0] == "" || cih[1] == "" || cih[0] == cih[1] {
+					t.Errorf("expected a request handle and 2 distinct item handles, got %q %q", crh, cih)
+				}
+				got := request(t)
+				options, list := got.Children[0], got.Children[1]
+				if sent := options.Attrs["ClientRequestHandle"]; sent != crh {
+					t.Errorf("sent the request handle %q, but returned %q", sent, crh)
+				}
+				var sent []string
+				for _, item := range list.Children {
+					sent = append(sent, item.Attrs["ClientItemHandle"])
+				}
+				if !reflect.DeepEqual(sent, cih) {
+					t.Errorf("sent the item handles %q, but returned %q", sent, cih)
+				}
+			})
+		}
+	}
+
+	for name, call := range map[string]func(s *Server, crh *string) error{
+		"GetStatus": func(s *Server, crh *string) error { _, err := s.GetStatus(ctx, crh, ""); return err },
+		"Browse":    func(s *Server, crh *string) error { _, err := s.Browse(ctx, "", crh, "", TBrowseOptions{}); return err },
+		"GetProperties": func(s *Server, crh *string) error {
+			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, crh, "")
+			return err
+		},
+		"SubscriptionPolledRefresh": func(s *Server, crh *string) error {
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", crh, nil, TServerTime{})
+			return err
+		},
+		"SubscriptionCancel": func(s *Server, crh *string) error {
+			_, err := s.SubscriptionCancel(ctx, "sub1", "", crh)
+			return err
+		},
+	} {
+		for _, given := range []string{"", "mine"} {
+			t.Run(name+"/given "+strconv.Quote(given), func(t *testing.T) {
+				s, request := requestServer(t)
+				crh := given
+				if err := call(s, &crh); err != nil {
+					t.Fatal(err)
+				}
+				if crh == "" || given != "" && crh != given {
+					t.Errorf("expected a generated or the given request handle, got %q", crh)
+				}
+				got := request(t)
+				attrs := got.Attrs
+				if name == "SubscriptionPolledRefresh" {
+					attrs = got.Children[0].Attrs // it is one of the Options there
+				}
+				if sent := attrs["ClientRequestHandle"]; sent != crh {
+					t.Errorf("sent the request handle %q, but returned %q", sent, crh)
+				}
+			})
+		}
 	}
 }
 
@@ -366,9 +730,273 @@ func TestEmptyNamespaceDefaultsToNs0(t *testing.T) {
 	})
 	defer ts.Close()
 
-	crh := ""
-	_, _ = s.GetStatus(context.Background(), &crh, "")
-	if !strings.Contains(body, "<ns0:GetStatus ") {
-		t.Fatalf("expected the ns0 prefix by default, got: %s", body)
+	callEveryMethod(s, func(operation string) {
+		if !strings.Contains(body, "</ns0:"+operation+">") {
+			t.Errorf("%s: expected the ns0 prefix by default, got: %s", operation, body)
+		}
+	})
+}
+
+// TestResponseToAnotherQuestionIsAnError checks that a well-formed document which holds
+// neither the response element of the called operation nor a SOAP fault fails the call:
+// an operation yields one of the two (p. 21, section 2.6).
+func TestResponseToAnotherQuestionIsAnError(t *testing.T) {
+	ctx := context.Background()
+	items := []TItem{{ItemName: "A", Value: TValue{Value: 1}}}
+	// Each call reports whether it returned a zero result.
+	calls := map[string]func(s *Server) (bool, error){
+		"GetStatus": func(s *Server) (bool, error) {
+			crh := ""
+			r, err := s.GetStatus(ctx, &crh, "")
+			return reflect.DeepEqual(r, TGetStatus{}), err
+		},
+		"Read": func(s *Server) (bool, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Read(ctx, items, &crh, &cih, "", nil)
+			return reflect.DeepEqual(r, TRead{}), err
+		},
+		"Write": func(s *Server) (bool, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Write(ctx, items, &crh, &cih, "", nil)
+			return reflect.DeepEqual(r, TWrite{}), err
+		},
+		"Subscribe": func(s *Server) (bool, error) {
+			crh, cih := "", []string(nil)
+			r, err := s.Subscribe(ctx, items, &crh, &cih, "", true, 1000, nil)
+			return reflect.DeepEqual(r, TSubscribe{}), err
+		},
+		"SubscriptionPolledRefresh": func(s *Server) (bool, error) {
+			crh := ""
+			r, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, nil, TServerTime{UseClientTime: true})
+			return reflect.DeepEqual(r, TSubscriptionPolledRefresh{}), err
+		},
+		"SubscriptionCancel": func(s *Server) (bool, error) {
+			crh := ""
+			ok, err := s.SubscriptionCancel(ctx, "sub1", "", &crh)
+			return !ok, err
+		},
+		"Browse": func(s *Server) (bool, error) {
+			crh := ""
+			r, err := s.Browse(ctx, "", &crh, "", TBrowseOptions{})
+			return reflect.DeepEqual(r, TBrowse{}), err
+		},
+		"GetProperties": func(s *Server) (bool, error) {
+			crh := ""
+			r, err := s.GetProperties(ctx, items, TPropertyOptions{}, &crh, "")
+			return reflect.DeepEqual(r, TGetProperties{}), err
+		},
 	}
+	if len(calls) != len(soapActions) {
+		t.Fatalf("expected all %d operations to be covered, got %d", len(soapActions), len(calls))
+	}
+	const loginPage = `<html><body><h1>Login</h1></body></html>`
+	otherResponse := func(operation string) string {
+		if operation == "Read" {
+			return "WriteResponse"
+		}
+		return "ReadResponse"
+	}
+
+	for operation, call := range calls {
+		other := otherResponse(operation)
+		for _, tc := range []struct {
+			name, document, found string
+			status                int
+		}{
+			{"HTML page", loginPage, "<html>", http.StatusOK},
+			{"HTML page with HTTP 500", loginPage, "<html>", http.StatusInternalServerError},
+			{"empty Body", soapEnvelope(""), "empty SOAP Body", http.StatusOK},
+			{"response of another operation", soapEnvelope(`<` + other + `/>`), "<" + other + ">", http.StatusOK},
+			{"unrelated element", soapEnvelope(`<Something/>`), "<Something>", http.StatusOK},
+			{"response element too deep", soapEnvelope(`<Something><` + operation + `Response/></Something>`), "<Something>", http.StatusOK},
+		} {
+			t.Run(operation+"/"+tc.name, func(t *testing.T) {
+				s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.document))
+				})
+				defer ts.Close()
+				zero, err := call(s)
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				if !zero {
+					t.Error("expected a zero result")
+				}
+				wanted := []string{operation + "Response", tc.found}
+				if tc.status != http.StatusOK {
+					wanted = append(wanted, "500")
+				}
+				for _, part := range wanted {
+					if !strings.Contains(err.Error(), part) {
+						t.Errorf("expected %q in the error, got: %v", part, err)
+					}
+				}
+			})
+		}
+
+		// A server with sloppy namespaces is still understood.
+		for name, document := range map[string]string{
+			"foreign namespace": soapEnvelope(`<odd-1:` + operation + `Response xmlns:odd-1="http://example.invalid/other"/>`),
+			"undeclared prefix": soapEnvelope(`<x:` + operation + `Response/>`),
+			"no SOAP namespace": `<Envelope><Body><` + operation + `Response/></Body></Envelope>`,
+			"further elements":  soapEnvelope(`<multiRef/><` + operation + `Response/>`),
+		} {
+			t.Run(operation+"/"+name, func(t *testing.T) {
+				s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = w.Write([]byte(document))
+				})
+				defer ts.Close()
+				if _, err := call(s); err != nil {
+					t.Errorf("expected no error, got: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// TestFaultWithoutFaultCodeIsAFault checks that a SOAP fault is recognized by its element,
+// not by its faultcode: a failed operation must not look like a success (p. 21, section
+// 2.6).
+func TestFaultWithoutFaultCodeIsAFault(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fault string
+		want  SoapFaultError
+	}{
+		"missing faultcode": {`<SOAP-ENV:Fault><faultstring>server failed</faultstring><detail>disk full</detail></SOAP-ENV:Fault>`,
+			SoapFaultError{FaultString: "server failed", Detail: "disk full"}},
+		"empty faultcode": {`<x:Fault xmlns:x="http://schemas.xmlsoap.org/soap/envelope/"><faultcode/><faultstring>server failed</faultstring></x:Fault>`,
+			SoapFaultError{FaultString: "server failed"}},
+		"empty fault": {`<Fault/>`, SoapFaultError{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bodyServer(t, tc.fault)
+			crh := ""
+			response, err := s.GetStatus(context.Background(), &crh, "")
+			var faultErr *SoapFaultError
+			if !errors.As(err, &faultErr) {
+				t.Fatalf("GetStatus: expected a *SoapFaultError, got: %v", err)
+			}
+			if *faultErr != tc.want {
+				t.Errorf("expected %+v, got %+v", tc.want, *faultErr)
+			}
+			if response.Fault.FaultString != tc.want.FaultString {
+				t.Errorf("expected the fault in the response as well, got %+v", response.Fault)
+			}
+			ok, err := s.SubscriptionCancel(context.Background(), "sub1", "", &crh)
+			if ok || !errors.As(err, &faultErr) {
+				t.Errorf("SubscriptionCancel: expected false and a *SoapFaultError, got %t and %v", ok, err)
+			}
+		})
+	}
+}
+
+// TestFaultAfterAnotherElementIsAFault checks that a SOAP fault is found wherever it
+// stands in the Body, not only as its first element.
+func TestFaultAfterAnotherElementIsAFault(t *testing.T) {
+	const fault = `<Fault><faultcode>E_FAIL</faultcode><faultstring>server failed</faultstring></Fault>`
+	for name, body := range map[string]string{
+		"after the response element": `<GetStatusResponse/>` + fault,
+		"after a multiRef":           `<multiRef/>` + fault,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bodyServer(t, body)
+			crh := ""
+			_, err := s.GetStatus(context.Background(), &crh, "")
+			var faultErr *SoapFaultError
+			if !errors.As(err, &faultErr) {
+				t.Fatalf("expected a *SoapFaultError, got: %v", err)
+			}
+			if faultErr.FaultCode != "E_FAIL" {
+				t.Errorf("unexpected fault: %+v", faultErr)
+			}
+		})
+	}
+}
+
+// TestFaultWithoutContentSaysSo checks the text of a fault that has neither faultcode nor
+// faultstring nor detail, such as a SOAP 1.2 fault, and that any other fault reads as
+// before.
+func TestFaultWithoutContentSaysSo(t *testing.T) {
+	const empty = "the server returned a SOAP fault without faultcode and faultstring"
+	for name, tc := range map[string]struct{ fault, want string }{
+		"empty element": {`<Fault/>`, empty},
+		"SOAP 1.2": {`<Fault><Code><Value>Sender</Value></Code><Reason><Text>server failed</Text></Reason></Fault>`,
+			empty},
+		"only faultcode":   {`<Fault><faultcode>E_FAIL</faultcode></Fault>`, "Faultcode: E_FAIL, Faultstring: , Detail: "},
+		"only faultstring": {`<Fault><faultstring>server failed</faultstring></Fault>`, "Faultcode: , Faultstring: server failed, Detail: "},
+		"only detail":      {`<Fault><detail>disk full</detail></Fault>`, "Faultcode: , Faultstring: , Detail: disk full"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bodyServer(t, tc.fault)
+			crh := ""
+			_, err := s.GetStatus(context.Background(), &crh, "")
+			var faultErr *SoapFaultError
+			if !errors.As(err, &faultErr) {
+				t.Fatalf("expected a *SoapFaultError, got: %v", err)
+			}
+			if got := faultErr.Error(); got != tc.want {
+				t.Errorf("expected %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestUndecodableValueNamesItsItem checks that the error for a response with one broken
+// item says which item it is, and still wraps the cause. The response stays discarded.
+func TestUndecodableValueNamesItsItem(t *testing.T) {
+	const names = `ItemName="Plant/Second" ClientItemHandle="h1"`
+	for name, tc := range map[string]struct{ attrs, value, item, cause string }{
+		"empty value": {names, `<Value xsi:type="xsd:double"/>`, `item "Plant/Second"`, "gopcxmlda: empty double value"},
+		"unknown type": {names, `<Value xsi:type="xsd:gYear">2026</Value>`, `item "Plant/Second"`,
+			"unknown type: gYear"},
+		"invalid dateTime": {names, `<Value xsi:type="xsd:dateTime">yesterday</Value>`, `item "Plant/Second"`,
+			`"yesterday" is not a valid xsd:dateTime`},
+		"with ItemPath": {names + ` ItemPath="Line1/"`, `<Value xsi:type="xsd:int"/>`,
+			`item "Plant/Second" (ItemPath "Line1/")`, "empty int value"},
+		"handle only": {`ClientItemHandle="h1"`, `<Value xsi:type="xsd:int"/>`, `item with ClientItemHandle "h1"`,
+			"empty int value"},
+		"neither": {``, `<Value xsi:type="xsd:int"/>`, "item with neither ItemName nor ClientItemHandle",
+			"empty int value"},
+		"broken attribute before the name": {`Timestamp="never" ` + names, ``, `item "Plant/Second"`,
+			`"never" is not a valid xsd:dateTime`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bodyServer(t, `<ReadResponse xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><RItemList>`+
+				`<Items ItemName="Plant/First" ClientItemHandle="h0"><Value xsi:type="xsd:int">1</Value></Items>`+
+				`<Items `+tc.attrs+`>`+tc.value+`</Items>`+
+				`<Items ItemName="Plant/Third" ClientItemHandle="h2"><Value xsi:type="xsd:int">3</Value></Items>`+
+				`</RItemList></ReadResponse>`)
+			crh, cih := "", []string(nil)
+			read, err := s.Read(context.Background(), []TItem{{ItemName: "a"}, {ItemName: "b"}, {ItemName: "c"}},
+				&crh, &cih, "", nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, part := range []string{tc.item + ": ", tc.cause} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("expected %q in the error: %v", part, err)
+				}
+			}
+			for _, other := range []string{"Plant/First", "Plant/Third"} {
+				if strings.Contains(err.Error(), other) {
+					t.Errorf("expected only the broken item to be named: %v", err)
+				}
+			}
+			if !reflect.DeepEqual(read, TRead{}) {
+				t.Errorf("expected a zero result, got %+v", read)
+			}
+		})
+	}
+
+	t.Run("cause stays matchable", func(t *testing.T) {
+		s := bodyServer(t, `<ReadResponse xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><RItemList>`+
+			`<Items ItemName="Plant/Power"><Value xsi:type="xsd:short">40000</Value></Items></RItemList></ReadResponse>`)
+		crh, cih := "", []string(nil)
+		_, err := s.Read(context.Background(), []TItem{{ItemName: "Plant/Power"}}, &crh, &cih, "", nil)
+		var numErr *strconv.NumError
+		if !errors.As(err, &numErr) || !errors.Is(err, strconv.ErrRange) {
+			t.Errorf("expected a range error from strconv to be wrapped, got: %v", err)
+		}
+	})
 }
