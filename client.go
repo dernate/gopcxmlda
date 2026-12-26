@@ -176,7 +176,7 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
 // "ReturnAllItems", "ReturnValuesOnReply", "ItemPath" or "ReqType", does not set the
 // request attribute of that name. A RequestDeadline may be passed as a time.Time; it is
-// sent as an xsd:dateTime in UTC.
+// sent as an xsd:dateTime in UTC. A year outside 0 to 9999 is an error.
 //
 // This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
 // The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. A
@@ -307,6 +307,10 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // forms), inferred or set, single value or array element, is an error, and nothing is sent.
 // A Go int or uint is inferred as int or unsignedInt, which are 32-bit; pass larger values as
 // int64 or uint64 (long, unsignedLong). Strings are not checked.
+//
+// A time.Time is sent in its own zone, or in UTC if its zone offset is not a whole number of
+// minutes; a date then keeps its day, and its offset is cut to minutes. A zone offset beyond 14
+// hours is an error, as is a year outside 0 to 9999 unless it is sent as a time.
 //
 // Returns:
 // - (TWrite): The write result as a TWrite struct.
@@ -485,6 +489,9 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // call fails with a timeout. It is Server.Timeout (default 10 s) as of the first request,
 // when the Client is created, or the Timeout of a Client you supplied; a deadline of ctx
 // applies too.
+//
+// A HoldTime outside the years 0 to 9999, or a ServerTime with a zone offset beyond 14 hours,
+// is an error, and nothing is sent.
 //
 // With the zero TServerTime{} the request has no HoldTime, and the server then ignores the
 // WaitTime too: calls in a loop are not slowed down by the server.
