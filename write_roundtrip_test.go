@@ -304,10 +304,10 @@ type (
 	}
 )
 
-// comparable returns value in a form reflect.DeepEqual can compare: a time as its text,
+// asComparable returns value in a form reflect.DeepEqual can compare: a time as its text,
 // which is its instant and its offset, but not the name of its zone, and a float as its
 // bits, so that NaN equals itself and 0 is not -0.
-func comparable(value interface{}) interface{} {
+func asComparable(value interface{}) interface{} {
 	switch v := value.(type) {
 	case time.Time:
 		return comparableTime(v.Format(time.RFC3339Nano))
@@ -327,7 +327,7 @@ func comparable(value interface{}) interface{} {
 		}
 		elements := make([]interface{}, len(v))
 		for i := range v {
-			elements[i] = comparable(v[i])
+			elements[i] = asComparable(v[i])
 		}
 		return elements
 	}
@@ -412,7 +412,7 @@ func (r *writeRecorder) checkRead(t *testing.T, values, want []TValue) {
 	read := r.roundTrip(t, values)
 	again := r.roundTrip(t, read)
 	for i, value := range values {
-		if read[i].Type != want[i].Type || !reflect.DeepEqual(comparable(read[i].Value), comparable(want[i].Value)) {
+		if read[i].Type != want[i].Type || !reflect.DeepEqual(asComparable(read[i].Value), asComparable(want[i].Value)) {
 			t.Errorf("%T(%v) as %q: expected %s %#v, got %s %#v", value.Value, value.Value, value.Type,
 				want[i].Type, want[i].Value, read[i].Type, read[i].Value)
 			continue
@@ -422,7 +422,7 @@ func (r *writeRecorder) checkRead(t *testing.T, values, want []TValue) {
 			// Only the Go values of its elements are kept, not their types.
 			_, wantAgain, _ = promised("ArrayOfAnyType", read[i].Value)
 		}
-		if again[i].Type != want[i].Type || !reflect.DeepEqual(comparable(again[i].Value), comparable(wantAgain)) {
+		if again[i].Type != want[i].Type || !reflect.DeepEqual(asComparable(again[i].Value), asComparable(wantAgain)) {
 			t.Errorf("%T(%v) as %q: expected %s %#v after writing the read value back, got %s %#v", value.Value, value.Value,
 				value.Type, want[i].Type, wantAgain, again[i].Type, again[i].Value)
 		}

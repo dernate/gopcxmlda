@@ -1008,14 +1008,17 @@ func TestPolledRefreshSendsHoldTimeOnlyIfATimeIsGiven(t *testing.T) {
 	}
 
 	t.Run("client time", func(t *testing.T) {
+		before := time.Now()
 		got := request(t, 1000, TServerTime{UseClientTime: true})
+		after := time.Now()
 		match := regexp.MustCompile(`HoldTime="([^"]*)" `).FindStringSubmatch(got)
 		if match == nil || got != element(match[0]) {
 			t.Fatalf("expected a HoldTime from the client's clock, got %s", got)
 		}
-		if holdTime, err := time.Parse(time.RFC3339Nano, match[1]); err != nil || time.Until(holdTime) > time.Second ||
-			time.Until(holdTime) < -time.Minute {
-			t.Errorf("expected a HoldTime about 1s after the client time, got %q (%v)", match[1], err)
+		if holdTime, err := time.Parse(time.RFC3339Nano, match[1]); err != nil || holdTime.Before(before.Add(time.Second)) ||
+			holdTime.After(after.Add(time.Second)) {
+			t.Errorf("expected a HoldTime 1s after the client time, between %v and %v, got %q (%v)",
+				before.Add(time.Second), after.Add(time.Second), match[1], err)
 		}
 	})
 }
