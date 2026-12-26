@@ -33,12 +33,31 @@ type Server struct {
 	Timeout  time.Duration // Timeout duration for the connection
 	Client   *http.Client  // HTTP client used for requests. Created lazily (using Timeout) if nil, and then reused.
 
+	// The Client created if Client is nil follows no redirect: a redirect response is
+	// returned as an error naming its target. A Client set by the caller is used as it
+	// is, so the caller is then responsible for its redirect policy (CheckRedirect).
+	// net/http's default follows redirects: on 307 and 308 it sends the whole request -
+	// including the values of a Write - to the address the response names. On 301, 302 and
+	// 303 it repeats the request there as a GET without a body, so a Write is not executed
+	// but can still look answered.
+
 	// ContentType overrides the HTTP Content-Type header of every request. Leave it
 	// empty to send DefaultContentType (text/xml; charset=utf-8), which is what OPC
 	// XML-DA's SOAP 1.1 binding requires and what virtually every server accepts. Set
 	// it only for a server that insists on something else, e.g.
 	// "application/soap+xml" - the value sent by earlier versions of this package.
 	ContentType string
+
+	// MaxResponseBytes limits the size of a response body, counted after decompression.
+	// A longer response is an error and nothing of it is decoded; use errors.As with an
+	// *http.MaxBytesError to detect it. Zero or negative means DefaultMaxResponseBytes,
+	// 8 MiB.
+	//
+	// The limit bounds the bytes read, not the memory used: decoding needs roughly 5 times
+	// the size of an ordinary Read response at its peak, but up to about 100 times that of
+	// one built for the purpose, which is close to 1 GB at the default. If the process has
+	// to stay within a memory budget, set the limit to about a hundredth of it.
+	MaxResponseBytes int64
 
 	mu sync.Mutex // guards lazy initialization of Client/Timeout in send()
 }
@@ -137,10 +156,11 @@ type TItem struct {
 	DiagnosticInfo string `xml:"DiagnosticInfo"`
 
 	// Request-only fields, used solely by Subscribe(); ignored by Read()/Write() and
-	// never populated on a response.
-	RequestedSamplingRate uint // in milliseconds; 0 is the fastest practical rate, see Subscribe
-	EnableBuffering       bool
-	DeadBand              float64
+	// never populated on a response: xml:"-" keeps encoding/xml from filling them from
+	// elements of the same name.
+	RequestedSamplingRate uint    `xml:"-"` // in milliseconds; 0 is the fastest practical rate, see Subscribe
+	EnableBuffering       bool    `xml:"-"`
+	DeadBand              float64 `xml:"-"`
 
 	// MaxAge is a request-only field, used solely by Read(); it is ignored by
 	// Write()/Subscribe()/GetProperties() and never populated on a response. It maps to
@@ -157,7 +177,7 @@ type TItem struct {
 	// are 0 to math.MaxInt32 (the attribute is an xs:int); Read rejects anything else.
 	//
 	// Use MaxAgeMillis or MaxAgeDevice to construct the pointer.
-	MaxAge *int
+	MaxAge *int `xml:"-"`
 }
 
 // TValue represents the structure for the value of an item.
@@ -228,6 +248,8 @@ type TItem struct {
 // values are written, the subscription is created, or the changes are delivered.
 //
 // A QName value is kept as sent, including its prefix, which the server chooses.
+//
+// A response whose values nest more than 64 levels deep is discarded with an error.
 //
 // For values the server transmits in a substitute type (date/time as dateTime,
 // duration as string), TItem.ValueTypeQualifier names the intended type.
