@@ -100,16 +100,20 @@ func newXmlOptions(namespace, elementName string, options map[string]interface{}
 	}, nil
 }
 
-// optionAttrs renders options as attributes. A time.Time, e.g. a RequestDeadline, is
-// written as an xsd:dateTime in UTC instead of in Go's default format; one that has no such
+// optionAttrs renders options as attributes. A time.Time or a pointer to one, e.g. a
+// RequestDeadline, is written as an xsd:dateTime in UTC instead of in Go's default format; one that has no such
 // form is an error, see formatXsdTime. So is a slice, map, struct or pointer (or a channel or
-// function) without a text form of its own: no attribute takes one, and see hasOwnText. A nil
-// value has no text at all, and fmt would make "<nil>" of it.
+// function) without a text form of its own: no attribute takes one, and see hasOwnText. Nil and
+// a nil pointer, slice, map, channel or function are an error even with one: there is no value
+// to write, and fmt would make "<nil>" of some.
 func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 	attrs := make([]xml.Attr, 0, len(options))
 	for key, value := range options {
-		if value == nil {
+		if isNil(value) {
 			return nil, fmt.Errorf("gopcxmlda: option %q: nil can't be written as an attribute, leave the key out instead", key)
+		}
+		if t, ok := value.(*time.Time); ok {
+			value = *t
 		}
 		if t, ok := value.(time.Time); ok {
 			text, err := formatXsdTime("dateTime", t.UTC())
@@ -127,6 +131,17 @@ func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: key}, Value: fmt.Sprintf("%v", value)})
 	}
 	return attrs, nil
+}
+
+// isNil reports whether value is nil or holds nil.
+func isNil(value interface{}) bool {
+	switch rv := reflect.ValueOf(value); rv.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Ptr, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // mergeOptions returns a new map containing options plus extra, without mutating
@@ -255,6 +270,11 @@ type xmlBrowseRequest struct {
 }
 
 func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string, namespace string, options TBrowseOptions) (string, error) {
+	// MaxElementsReturned is an xs:int.
+	if int64(options.MaxElementsReturned) > math.MaxInt32 {
+		return "", fmt.Errorf("gopcxmlda: MaxElementsReturned %d is out of range, must be at most %d",
+			options.MaxElementsReturned, math.MaxInt32)
+	}
 	body := xmlBrowseRequest{
 		XMLName:              xml.Name{Local: namespace + ":Browse"},
 		LocaleID:             s.localeID(),
@@ -270,7 +290,17 @@ func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string,
 		ReturnPropertyValues: options.ReturnPropertyValues,
 		ReturnErrorText:      options.ReturnErrorText,
 	}
-	return marshalPayload(namespace, body)
+	payload, err := marshalPayload(namespace, body)
+	if err != nil {
+		return "", err
+	}
+	// Only now, so that text XML can't carry is reported as such.
+	switch options.BrowseFilter {
+	case "", "all", "branch", "item":
+		return payload, nil
+	}
+	return "", fmt.Errorf("gopcxmlda: BrowseFilter %q is unknown, must be \"all\", \"branch\", \"item\" or empty",
+		options.BrowseFilter)
 }
 
 // arrayElementTypes maps the array types of the specification's WSDL to the name of their
@@ -433,7 +463,8 @@ func formatXsdScalar(typ string, value interface{}) (string, error) {
 // formatXsdText is formatXsdScalar without the check of the result.
 // fmt's %v is right for most types but not for these: time.Time would come out as
 // "2006-01-02 15:04:05 +0000 UTC" instead of an xsd:dateTime, xsd:date or xsd:time,
-// infinities as "+Inf" instead of "INF", and a []byte (base64Binary) as a list of numbers.
+// infinities as "+Inf" instead of "INF", a time.Duration sent as a duration as "1h30m0s"
+// instead of "PT1H30M", and a []byte (base64Binary) as a list of numbers.
 func formatXsdText(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
@@ -443,6 +474,14 @@ func formatXsdText(typ string, value interface{}) (string, error) {
 	case float64:
 		return formatXsdFloat(typ, v, 64)
 	default:
+		if typ == "duration" {
+			if d, ok := value.(time.Duration); ok {
+				return formatXsdDuration(d), nil
+			}
+			if d, ok := value.(*time.Duration); ok && d != nil {
+				return formatXsdDuration(*d), nil
+			}
+		}
 		if data, ok := asBytes(value); ok {
 			return base64.StdEncoding.EncodeToString(data), nil
 		}
@@ -480,6 +519,29 @@ func formatXsdTime(typ string, t time.Time) (string, error) {
 		return t.Format("2006-01-02Z07:00"), nil
 	}
 	return t.Format(time.RFC3339Nano), nil
+}
+
+// formatXsdDuration renders d as an xsd:duration in hours, minutes and seconds, without those
+// that are zero.
+func formatXsdDuration(d time.Duration) string {
+	sign, rest := "", uint64(d)
+	if d < 0 {
+		sign, rest = "-", -rest // unsigned, as -d overflows for math.MinInt64
+	}
+	hours, rest := rest/uint64(time.Hour), rest%uint64(time.Hour)
+	minutes, rest := rest/uint64(time.Minute), rest%uint64(time.Minute)
+	text := sign + "PT"
+	if hours > 0 {
+		text += fmt.Sprintf("%dH", hours)
+	}
+	if minutes > 0 {
+		text += fmt.Sprintf("%dM", minutes)
+	}
+	if rest > 0 || d == 0 {
+		seconds := fmt.Sprintf("%d.%09d", rest/uint64(time.Second), rest%uint64(time.Second))
+		text += strings.TrimSuffix(strings.TrimRight(seconds, "0"), ".") + "S"
+	}
+	return text
 }
 
 func isWhole(f float64) bool {

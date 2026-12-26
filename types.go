@@ -144,7 +144,7 @@ type TItem struct {
 	ClientItemHandle string    `xml:"ClientItemHandle,attr"`
 	ItemName         string    `xml:"ItemName,attr"`
 	Value            TValue    `xml:"Value"`
-	Quality          TQuality  `xml:"Quality"` // zero if no <Quality> element was sent, see TQuality
+	Quality          TQuality  `xml:"Quality"` // zero if none was sent; with a value and no error that means good, see TQuality
 	ItemPath         string    `xml:"ItemPath,attr"`
 	Error            string    `xml:"ResultID,attr"`
 	// ValueTypeQualifier is set by the server (on responses only) when the value's
@@ -269,9 +269,10 @@ type TValue struct {
 // are kept as sent.
 //
 // Without a <Quality> element the TItem's Quality is the zero value, all fields empty, so
-// that "not sent" can be told from "sent". The specification makes the element optional
-// and does not say what its absence means; it only says that values and quality "are
-// returned according to the value's quality" (section 3.1.6).
+// that "not sent" can be told from "sent". The specification makes the element optional and
+// says that a "Good" quality may result in no QualityField, while for "Bad" or "Uncertain"
+// one "will be returned" (section 3.1.5). An item with a value and no error ResultID but an
+// empty QualityField is therefore good.
 type TQuality struct {
 	VendorField  string `xml:"VendorField,attr"`
 	LimitField   string `xml:"LimitField,attr"`
@@ -286,8 +287,12 @@ type TBrowseOptions struct {
 	// ClientRequestHandle is ignored: Browse sends its ClientRequestHandle parameter.
 	ClientRequestHandle string
 	// ContinuationPoint of the previous response, to continue a truncated browse.
-	ContinuationPoint    string
-	MaxElementsReturned  int
+	ContinuationPoint string
+	// MaxElementsReturned is the most elements the server may return, 0 for no limit. A value
+	// over math.MaxInt32 is an error, and nothing is sent.
+	MaxElementsReturned int
+	// BrowseFilter is "all", "branch" or "item", case-sensitive, or empty for the server's
+	// default, "all". Any other value is an error, and nothing is sent.
 	BrowseFilter         string
 	ElementNameFilter    string
 	VendorFilter         string
@@ -304,7 +309,9 @@ type TBrowse struct {
 
 type TBrowseResponse struct {
 	// MoreElements is the attribute text as sent, e.g. "true". It is empty if the server
-	// omits the attribute, which by the schema's default means false.
+	// omits the attribute, which by the schema's default means false. If it is "true" or "1"
+	// while ContinuationPoint is empty, the server left elements out and the result can't be
+	// continued: raise MaxElementsReturned (0 sets no limit) or narrow the filters.
 	MoreElements      string           `xml:"MoreElements,attr"`
 	ContinuationPoint string           `xml:"ContinuationPoint,attr"`
 	Result            TBaseResult      `xml:"BrowseResult"`
@@ -460,7 +467,10 @@ type TPropertyOptions struct {
 	ReturnAllProperties bool
 	// PropertyNames are the names of the properties to return, ignored if
 	// ReturnAllProperties is set. Give standard property names unprefixed, e.g.
-	// "accessRights" or "euType".
+	// "accessRights" or "euType". A prefix only resolves if the request declares it (the
+	// namespace argument, xsd, xsi), so a vendor property can't be asked for by name, only
+	// with ReturnAllProperties, and a Name that the server returned with a prefix of its own
+	// can't be passed back as it is.
 	PropertyNames        []string
 	ReturnPropertyValues bool
 	ReturnErrorText      bool

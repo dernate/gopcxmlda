@@ -178,15 +178,17 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // The keys of the options map are sent verbatim as attributes of the request's <Options>
 // element (the exception is "MaxAge", see below), apart from XML whitespace around a key,
 // which is trimmed; a key that is empty then is left out, and two keys that are equal then
-// are an error. So is a value that is nil (except for the "MaxAge" of Read) or a slice, map,
-// struct or pointer without a text form of its own, such as a String method. Otherwise only
-// their form is checked, see Server. The attributes
+// are an error. So is a value that is nil or a nil pointer, slice, map, channel or function,
+// even with a String method, and a slice, map, struct, pointer, channel or function without a
+// text form of its own, such as a String method. The exception is the "MaxAge" of Read, for
+// which only nil and a nil *int mean "not set". Otherwise only the form of keys and values is
+// checked, see Server. The attributes
 // of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
 // "ReturnAllItems", "ReturnValuesOnReply", "ItemPath" or "ReqType", does not set the
-// request attribute of that name. A RequestDeadline may be passed as a time.Time; it is
-// sent as an xsd:dateTime in UTC. A year outside 0 to 9999 is an error.
+// request attribute of that name. A RequestDeadline may be passed as a time.Time or a
+// *time.Time; it is sent as an xsd:dateTime in UTC. A year outside 0 to 9999 is an error.
 //
 // This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
 // The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. A
@@ -260,6 +262,10 @@ func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *s
 // the same arguments and options.ContinuationPoint set to it, as long as the response's
 // ContinuationPoint is not empty.
 //
+// A server need not support continuation points. If the response's MoreElements is "true" or
+// "1" while its ContinuationPoint is empty, the server left elements out and the result can't
+// be continued: raise options.MaxElementsReturned (0 sets no limit) or narrow the filters.
+//
 // It returns the browse response and an error if any.
 //
 // Parameters:
@@ -267,7 +273,7 @@ func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *s
 // - itemPath (string): The ItemPath of the starting element (not its ItemName).
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - namespace (string): The namespace to use for the request.
-// - options (TBrowseOptions): The options to use for the request.
+// - options (TBrowseOptions): The options to use for the request. An unknown BrowseFilter or a MaxElementsReturned over math.MaxInt32 is an error, and nothing is sent.
 //
 // Returns:
 // - (TBrowse): The browse response as a TBrowse struct.
@@ -311,7 +317,10 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // - namespace (string): The namespace to use for the request.
 // - options (map[string]interface{}): The options to use for the request, see Read.
 //
-// ReturnValuesOnReply is always sent as true.
+// ReturnValuesOnReply is always sent as true. For a write-only item the specification says
+// that the server returns E_WRITEONLY and a null value (section 3.4.1), so Write returns an
+// *OpcResponseError naming that item although its value may have been written. The code is
+// about returning the value: don't repeat the write because of it alone.
 //
 // A number that doesn't fit its type, inferred or set, single value or array element, is an
 // error, and nothing is sent. What is checked depends on the type:
@@ -330,6 +339,8 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // A time.Time is sent in its own zone, or in UTC if its zone offset is not a whole number of
 // minutes; a date then keeps its day, and its offset is cut to minutes. A zone offset beyond 14
 // hours is an error, as is a year outside 0 to 9999 unless it is sent as a time.
+// A time.Duration or *time.Duration with the Value.Type "duration" is sent as an xsd:duration,
+// e.g. "PT1H30M".
 //
 // Returns:
 // - (TWrite): The write result as a TWrite struct.
@@ -392,6 +403,10 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 // - returnValuesOnReply: A boolean indicating whether to return values on reply.
 // - subscriptionPingRate: The requested SubscriptionPingRate in milliseconds: how long the server should wait for a sign of life from the client before it may drop the subscription. 0 leaves it to the server.
 // - options: A map of request options, see Read. Server.LocaleID is sent along unless the map has a "LocaleID" of its own.
+//
+// ClientItemHandles that you supply must be unique: a refresh usually returns only some of
+// the items, and the handle is what identifies them (section 3.5.1). The library does not
+// check this; the handles it generates are unique.
 //
 // Each item's Deadband, RequestedSamplingRate (in milliseconds) and EnableBuffering are
 // always sent. A RequestedSamplingRate left at 0 therefore requests the fastest

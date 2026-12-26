@@ -158,7 +158,11 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 			_, err := s.Read(ctx, items, crh(), noHandles(), "", map[string]interface{}{MaxAgeOption: -1})
 			return err
 		},
-		"Browse nil request handle":     func() error { _, err := s.Browse(ctx, "", nil, "", TBrowseOptions{}); return err },
+		"Browse nil request handle": func() error { _, err := s.Browse(ctx, "", nil, "", TBrowseOptions{}); return err },
+		"Browse unknown filter": func() error {
+			_, err := s.Browse(ctx, "", crh(), "", TBrowseOptions{BrowseFilter: "Branch"})
+			return err
+		},
 		"Write nil request handle":      func() error { _, err := s.Write(ctx, items, nil, noHandles(), "", nil); return err },
 		"Write mismatched item handles": func() error { _, err := s.Write(ctx, items, crh(), oneHandle(), "", nil); return err },
 		"Write nil value": func() error {

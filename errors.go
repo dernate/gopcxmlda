@@ -11,7 +11,8 @@ import (
 // and FaultString come without the whitespace that may surround them in the response,
 // except for a faultcode of only whitespace, which is kept as sent. FaultCode is empty if
 // the server sent a fault without a faultcode. Detail is only the text directly inside
-// <detail>: child elements are dropped together with their text.
+// <detail>: child elements are dropped together with their text. The <faultactor> of a
+// fault is not returned.
 type SoapFaultError struct {
 	FaultCode   string
 	FaultString string

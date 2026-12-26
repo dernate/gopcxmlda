@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/xml"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"path"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // stationName has its own text form, like any fmt.Stringer passed as a value.
@@ -271,8 +274,9 @@ func TestTextXMLCanCarryArrivesUnchanged(t *testing.T) {
 	good := []string{"a\tb", "a\nb", "a\rb", "a\r\nb", "a\ufffdb", "a\x7fb", "ü", "€", "漢", "😀", "a\u0085b", `<&>"'`, "  padded  ",
 		"\ud7ff\ue000\U00010000\U0010ffff"}
 	for _, position := range textPositions() {
-		// A namespace is a prefix, which takes far fewer characters.
-		if position.part == "namespace" {
+		// A namespace is a prefix, which takes far fewer characters, and a BrowseFilter is an
+		// enumeration, see TestBrowseRejectsAnUnknownBrowseFilter.
+		if position.part == "namespace" || position.part == "BrowseFilter" {
 			continue
 		}
 		t.Run(position.name, func(t *testing.T) {
@@ -345,8 +349,22 @@ func TestNamespaceHasToBeAFreePrefix(t *testing.T) {
 	}
 }
 
+// zoneNames, zoneFormat and zoneFeed are kinds that can be nil and have a text form of their own.
+type zoneNames map[string]string
+
+func (zoneNames) String() string { return "zones" }
+
+type zoneFormat func() string
+
+func (zoneFormat) String() string { return "format" }
+
+type zoneFeed chan string
+
+func (zoneFeed) String() string { return "feed" }
+
 // TestOptionKeys pins down that a key of the options map, which becomes an attribute name,
-// has to be an XML name without a colon, and that a nil value, which has no text, is an error.
+// has to be an XML name without a colon, and that nil or a nil pointer, slice, map, channel or
+// function, which has no text, is an error, even if its type has a String method.
 func TestOptionKeys(t *testing.T) {
 	var request []byte
 	s := answeringServer(t, &request)
@@ -399,13 +417,16 @@ func TestOptionKeys(t *testing.T) {
 				}
 				receivedTexts(t, request) // well-formed
 			}
-			request = nil
-			err := call(map[string]interface{}{"RequestDeadline": nil})
-			if err == nil || !strings.Contains(err.Error(), `option "RequestDeadline"`) || strings.Contains(err.Error(), "<nil>") {
-				t.Errorf("nil value: expected an error naming the option, got %v", err)
-			}
-			if request != nil {
-				t.Errorf("nil value: server contacted: %s", request)
+			for _, value := range []interface{}{nil, (*time.Time)(nil), (*big.Int)(nil), (*bool)(nil),
+				net.IP(nil), zoneNames(nil), zoneFormat(nil), zoneFeed(nil), []string(nil), map[string]string(nil)} {
+				request = nil
+				err := call(map[string]interface{}{"RequestDeadline": value})
+				if err == nil || !strings.Contains(err.Error(), `option "RequestDeadline": nil`) || strings.Contains(err.Error(), "<nil>") {
+					t.Errorf("nil value of type %T: expected an error naming the option, got %v", value, err)
+				}
+				if request != nil {
+					t.Errorf("nil value of type %T: server contacted: %s", value, request)
+				}
 			}
 		})
 	}

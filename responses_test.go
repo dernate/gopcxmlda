@@ -390,6 +390,26 @@ func TestResponseWrite(t *testing.T) {
 	assertValue(t, "written item", got[0].Value, "ArrayOfInt", []interface{}{0, 0, 0})
 }
 
+// TestBrowseMoreElementsWithoutContinuationPoint checks that a result which the server cut
+// off without a continuation point is returned as it is: the server need not support one
+// (section 3.8.2), so MoreElements is the only sign that elements are missing.
+func TestBrowseMoreElementsWithoutContinuationPoint(t *testing.T) {
+	s := bodyServer(t, `<BrowseResponse MoreElements="true">`+
+		`<Elements Name="Pumps" IsItem="false" HasChildren="true"/></BrowseResponse>`)
+	crh := ""
+	b, err := s.Browse(context.Background(), "", &crh, "", TBrowseOptions{MaxElementsReturned: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := b.Response
+	if r.MoreElements != "true" || r.ContinuationPoint != "" {
+		t.Errorf("unexpected paging attributes: MoreElements=%q ContinuationPoint=%q", r.MoreElements, r.ContinuationPoint)
+	}
+	if want := []TBrowseElement{{Name: "Pumps", HasChildren: true}}; !reflect.DeepEqual(r.Elements, want) {
+		t.Errorf("expected %+v, got %+v", want, r.Elements)
+	}
+}
+
 // TestNilValuesKeepTheRestOfTheResponse checks end to end that a null value (xsi:nil)
 // is returned as such and doesn't discard the response it occurs in.
 func TestNilValuesKeepTheRestOfTheResponse(t *testing.T) {
@@ -408,6 +428,27 @@ func TestNilValuesKeepTheRestOfTheResponse(t *testing.T) {
 			t.Fatalf("expected an *OpcResponseError for the write-only item, got: %v", err)
 		}
 		items := r.Response.ItemList.Items
+		if len(items) != 2 {
+			t.Fatalf("expected 2 items, got %+v", items)
+		}
+		assertValue(t, "readable item", items[0].Value, "int", 74)
+		assertValue(t, "write-only item", items[1].Value, "", nil)
+		assertResultID(t, "write-only item", items[1].Error, "E_WRITEONLY")
+	})
+
+	t.Run("Write of a write-only item", func(t *testing.T) {
+		s := bodyServer(t, `<WriteResponse`+xsi+`><RItemList>`+
+			`<Items ItemName="Plant/Power"><Value xsi:type="xsd:int">74</Value></Items>`+
+			`<Items ItemName="Plant/Command" ResultID="E_WRITEONLY"><Value xsi:nil="true"/></Items>`+
+			`</RItemList></WriteResponse>`)
+		crh, cih := "", []string(nil)
+		w, err := s.Write(ctx, []TItem{{ItemName: "Plant/Power", Value: TValue{Value: 74}},
+			{ItemName: "Plant/Command", Value: TValue{Value: 1}}}, &crh, &cih, "", nil)
+		var opcErr *OpcResponseError
+		if !errors.As(err, &opcErr) || opcErr.Id != "E_WRITEONLY" {
+			t.Fatalf("expected an *OpcResponseError for E_WRITEONLY, got: %v", err)
+		}
+		items := w.Response.ItemList.Items
 		if len(items) != 2 {
 			t.Fatalf("expected 2 items, got %+v", items)
 		}

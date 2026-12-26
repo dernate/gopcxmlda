@@ -555,6 +555,42 @@ func TestBuildBrowsePayloadOmitsEmptyBrowseFilter(t *testing.T) {
 	}
 }
 
+// TestBrowseRejectsAnUnknownBrowseFilter pins down that only the values of the enumeration
+// browseFilter (p. 92/93, WSDL), which are case-sensitive, are sent.
+func TestBrowseRejectsAnUnknownBrowseFilter(t *testing.T) {
+	crh := "crh1"
+	for _, filter := range []string{"Branch", "ALL", "items", " item", " ", "all,item"} {
+		_, err := buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{BrowseFilter: filter})
+		if err == nil || !strings.Contains(err.Error(), "BrowseFilter "+strconv.Quote(filter)) {
+			t.Errorf("%q: expected an error naming the BrowseFilter, got %v", filter, err)
+		}
+	}
+	for _, filter := range []string{"all", "branch", "item"} {
+		payload, err := buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{BrowseFilter: filter})
+		if err != nil || !strings.Contains(payload, `BrowseFilter="`+filter+`"`) {
+			t.Errorf("%q: expected it to be sent, got %v, %s", filter, err, payload)
+		}
+	}
+}
+
+// TestBrowseChecksTheRangeOfMaxElementsReturned pins down that MaxElementsReturned, an
+// xs:int (p. 92, WSDL), is limited to math.MaxInt32.
+func TestBrowseChecksTheRangeOfMaxElementsReturned(t *testing.T) {
+	crh := "crh1"
+	payload, err := buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: math.MaxInt32})
+	if err != nil || !strings.Contains(payload, `MaxElementsReturned="2147483647"`) {
+		t.Errorf("expected math.MaxInt32 to be sent, got %v, %s", err, payload)
+	}
+	if strconv.IntSize == 32 {
+		t.Skip("an int can't exceed math.MaxInt32")
+	}
+	above := int64(math.MaxInt32) + 1 // no constant, which wouldn't compile for 32-bit
+	_, err = buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: int(above)})
+	if err == nil || !strings.Contains(err.Error(), "MaxElementsReturned 2147483648") {
+		t.Errorf("expected an error naming MaxElementsReturned, got %v", err)
+	}
+}
+
 // TestBuildSubscribePayloadQualifiesItemListType pins down that the ItemList's xsi:type
 // is a QName in the OPC XML-DA namespace: the envelope declares no default namespace, so
 // an unprefixed name would be in no namespace and name no type (p. 90, WSDL).
@@ -728,6 +764,48 @@ func TestTimeOptionIsSentAsUTCDateTime(t *testing.T) {
 			}
 			if got := requestOptions(t, []byte(payload))["RequestDeadline"]; got != tc.want {
 				t.Errorf("expected RequestDeadline %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestTimePointerOptionIsSentLikeTheTime pins down that a *time.Time is written like the
+// time.Time it points to (p. 34, section 3.1.6: RequestDeadline is an s:dateTime), by every
+// method with options, and is not modified.
+func TestTimePointerOptionIsSentLikeTheTime(t *testing.T) {
+	items := []TItem{{ItemName: "Item1", Value: TValue{Value: 1}}}
+	for name, build := range map[string]func(options map[string]interface{}) (string, error){
+		"Read": func(options map[string]interface{}) (string, error) {
+			return buildReadPayload(testServer(), new(string), &[]string{"h0"}, "ns1", items, options)
+		},
+		"Write": func(options map[string]interface{}) (string, error) {
+			return buildWritePayload(testServer(), "ns1", items, new(string), &[]string{"h0"}, options)
+		},
+		"Subscribe": func(options map[string]interface{}) (string, error) {
+			return buildSubscribePayload("ns1", items, new(string), &[]string{"h0"}, false, 0, options)
+		},
+		"SubscriptionPolledRefresh": func(options map[string]interface{}) (string, error) {
+			return buildSubscriptionPolledRefreshPayload("sub1", "ns1", new(string), 0, options, TServerTime{})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := time.Date(2030, 1, 2, 3, 4, 5, 250_000_000, time.FixedZone("X", 3600))
+			deadline := original
+			payload, err := build(map[string]interface{}{"RequestDeadline": &deadline})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := requestOptions(t, []byte(payload))["RequestDeadline"], "2030-01-02T02:04:05.25Z"; got != want {
+				t.Errorf("expected RequestDeadline %q, got %q", want, got)
+			}
+			if deadline != original {
+				t.Errorf("the caller's time was changed to %v", deadline)
+			}
+
+			deadline = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+			_, err = build(map[string]interface{}{"RequestDeadline": &deadline})
+			if err == nil || !strings.Contains(err.Error(), "RequestDeadline") || !strings.Contains(err.Error(), "year") {
+				t.Errorf("year 10000: expected an error naming the option and the year, got %v", err)
 			}
 		})
 	}
@@ -1664,9 +1742,11 @@ func TestBrowseAndGetPropertiesSendEachFlagAlone(t *testing.T) {
 }
 
 // TestRequestsWithEmptyNames pins which empty texts are sent as an empty attribute and which
-// are left out. Both are valid, as the attributes are optional (WSDL, p. 85 to 94), and
-// nothing documents the difference except for the ItemPath, see TestWriteSendsItemPath. An
-// item addressed by its path alone therefore has no ItemName.
+// are left out. The schema makes the attributes optional (WSDL, p. 85 to 94), and nothing
+// documents the difference except for the ItemPath, see TestWriteSendsItemPath. The text of
+// section 3.1.4 calls ItemName a required attribute; the library sends an item without a
+// name as it is and leaves it to the server. An item addressed by its path alone therefore
+// has no ItemName.
 func TestRequestsWithEmptyNames(t *testing.T) {
 	ctx := context.Background()
 	items := []TItem{{ItemPath: "Plant/A", Value: TValue{Value: 1}}}
