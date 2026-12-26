@@ -14,6 +14,11 @@ Supported OPC-XML-DA Methods:
 - [x] SubscriptionCancel
 - [x] GetProperties
 
+### Versions and support
+Only the latest release gets fixes, including security fixes; older release lines are not
+patched. Please report security problems privately, through "Report a vulnerability" in the
+[Security tab](https://github.com/dernate/gopcxmlda/security) of the repository on GitHub, not
+in a public issue.
 
 ## Usage
 
