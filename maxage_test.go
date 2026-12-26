@@ -2,6 +2,7 @@ package gopcxmlda
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,8 +162,12 @@ func TestBuildReadPayloadRejectsInvalidMaxAge(t *testing.T) {
 	})
 
 	t.Run("item MaxAge above xs:int", func(t *testing.T) {
+		if strconv.IntSize == 32 {
+			t.Skip("an int can't hold such a MaxAge")
+		}
 		handles := []string{"h0"}
-		items := []TItem{{ItemName: "Item1", MaxAge: MaxAgeMillis(math.MaxInt32 + 1)}}
+		above := int64(math.MaxInt32) + 1 // no constant, which wouldn't compile for 32-bit
+		items := []TItem{{ItemName: "Item1", MaxAge: MaxAgeMillis(int(above))}}
 		if _, err := buildReadPayload(testServer(), &crh, &handles, "ns1", items, nil); err == nil {
 			t.Fatal("expected an error for an item MaxAge above the xs:int range")
 		}
