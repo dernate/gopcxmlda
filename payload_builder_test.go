@@ -1742,9 +1742,11 @@ func TestBrowseAndGetPropertiesSendEachFlagAlone(t *testing.T) {
 }
 
 // TestRequestsWithEmptyNames pins which empty texts are sent as an empty attribute and which
-// are left out. Both are valid, as the attributes are optional (WSDL, p. 85 to 94), and
-// nothing documents the difference except for the ItemPath, see TestWriteSendsItemPath. An
-// item addressed by its path alone therefore has no ItemName.
+// are left out. The schema makes the attributes optional (WSDL, p. 85 to 94), and nothing
+// documents the difference except for the ItemPath, see TestWriteSendsItemPath. The text of
+// section 3.1.4 calls ItemName a required attribute; the library sends an item without a
+// name as it is and leaves it to the server. An item addressed by its path alone therefore
+// has no ItemName.
 func TestRequestsWithEmptyNames(t *testing.T) {
 	ctx := context.Background()
 	items := []TItem{{ItemPath: "Plant/A", Value: TValue{Value: 1}}}
