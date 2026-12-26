@@ -390,6 +390,26 @@ func TestResponseWrite(t *testing.T) {
 	assertValue(t, "written item", got[0].Value, "ArrayOfInt", []interface{}{0, 0, 0})
 }
 
+// TestBrowseMoreElementsWithoutContinuationPoint checks that a result which the server cut
+// off without a continuation point is returned as it is: the server need not support one
+// (section 3.8.2), so MoreElements is the only sign that elements are missing.
+func TestBrowseMoreElementsWithoutContinuationPoint(t *testing.T) {
+	s := bodyServer(t, `<BrowseResponse MoreElements="true">`+
+		`<Elements Name="Pumps" IsItem="false" HasChildren="true"/></BrowseResponse>`)
+	crh := ""
+	b, err := s.Browse(context.Background(), "", &crh, "", TBrowseOptions{MaxElementsReturned: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := b.Response
+	if r.MoreElements != "true" || r.ContinuationPoint != "" {
+		t.Errorf("unexpected paging attributes: MoreElements=%q ContinuationPoint=%q", r.MoreElements, r.ContinuationPoint)
+	}
+	if want := []TBrowseElement{{Name: "Pumps", HasChildren: true}}; !reflect.DeepEqual(r.Elements, want) {
+		t.Errorf("expected %+v, got %+v", want, r.Elements)
+	}
+}
+
 // TestNilValuesKeepTheRestOfTheResponse checks end to end that a null value (xsi:nil)
 // is returned as such and doesn't discard the response it occurs in.
 func TestNilValuesKeepTheRestOfTheResponse(t *testing.T) {

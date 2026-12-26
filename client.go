@@ -260,6 +260,10 @@ func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *s
 // the same arguments and options.ContinuationPoint set to it, as long as the response's
 // ContinuationPoint is not empty.
 //
+// A server need not support continuation points. If the response's MoreElements is "true" or
+// "1" while its ContinuationPoint is empty, the server left elements out and the result can't
+// be continued: raise options.MaxElementsReturned or narrow the filters.
+//
 // It returns the browse response and an error if any.
 //
 // Parameters:

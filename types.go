@@ -308,7 +308,9 @@ type TBrowse struct {
 
 type TBrowseResponse struct {
 	// MoreElements is the attribute text as sent, e.g. "true". It is empty if the server
-	// omits the attribute, which by the schema's default means false.
+	// omits the attribute, which by the schema's default means false. If it is "true" or "1"
+	// while ContinuationPoint is empty, the server left elements out and the result can't be
+	// continued: raise MaxElementsReturned or narrow the filters.
 	MoreElements      string           `xml:"MoreElements,attr"`
 	ContinuationPoint string           `xml:"ContinuationPoint,attr"`
 	Result            TBaseResult      `xml:"BrowseResult"`

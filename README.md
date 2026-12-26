@@ -157,6 +157,9 @@ for {
     // A truncated result is continued with the same arguments.
     options.ContinuationPoint = browseResponse.Response.ContinuationPoint
     if options.ContinuationPoint == "" {
+        if more := browseResponse.Response.MoreElements; more == "true" || more == "1" {
+            log.Print("elements are missing, and the browse can't be continued")
+        }
         break
     }
 }
@@ -165,6 +168,10 @@ for {
 `Browse` returns an error without contacting the server if `BrowseFilter` is not `"all"`,
 `"branch"`, `"item"` (case-sensitive) or empty, which leaves it to the server's default,
 `"all"`, or if `MaxElementsReturned` exceeds `math.MaxInt32`.
+
+A server need not support continuation points. If `MoreElements` is `"true"` or `"1"` while
+`ContinuationPoint` is empty, the server left elements out and the result can't be continued:
+raise `MaxElementsReturned` or narrow the filters.
 
 ### Read
 ```go
@@ -607,7 +614,8 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
   as a single `ItemList`.
 - `Browse` can't ask for single properties by name, only for all of them
   (`ReturnAllProperties`); use `GetProperties` for that. `MoreElements` of its response is
-  the string as sent, e.g. `"true"` or `"1"`.
+  the string as sent, e.g. `"true"` or `"1"`; it may be set without a `ContinuationPoint`, see
+  [Browse](#browse).
 
 ### Responses, HTTP and logging
 - A `RevisedSamplingRate` of 0 in a `Subscribe` response can also mean that the server sent
