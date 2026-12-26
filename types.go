@@ -249,7 +249,9 @@ type TItem struct {
 //
 // A QName value is kept as sent, including its prefix, which the server chooses.
 //
-// A response whose values nest more than 64 levels deep is discarded with an error.
+// A response whose values nest more than 64 levels deep is discarded with an error, and Write
+// returns an error for such a value. The value is the first level, the elements of an
+// ArrayOfAnyType are one level below it.
 //
 // For values the server transmits in a substitute type (date/time as dateTime,
 // duration as string), TItem.ValueTypeQualifier names the intended type.

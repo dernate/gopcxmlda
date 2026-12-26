@@ -350,7 +350,8 @@ is treated like a `[]byte`: it is sent as `base64Binary`, not as its text.
 
 To write values of different types as one array, set `Type: "ArrayOfAnyType"` with a
 `[]interface{}`. Each element is sent in the type inferred from its Go type; an element
-may be a slice itself, a nested `[]interface{}` is sent as a nested `ArrayOfAnyType`.
+may be a slice itself, a nested `[]interface{}` is sent as a nested `ArrayOfAnyType`, up to
+the [limit for nesting](#nesting-of-values).
 
 ### Subscribe
 ```go
@@ -543,6 +544,17 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
 - Child elements inside a single value or an array element of a simple type are skipped
   together with their text: the string `a<x>5</x>b` is read as `ab`.
 
+### Nesting of values
+- A value may nest at most 64 levels deep, in both directions: the value itself is the first
+  level, and the elements of an `ArrayOfAnyType`, single values as well as arrays, are one
+  level below it. The elements of a typed array such as `ArrayOfInt` don't count.
+- A response with a value that nests deeper is discarded with an error. For such a value,
+  `Write` returns an error without contacting the server; a slice that contains itself is one,
+  too.
+- An array within an `ArrayOfAnyType` is read as a `[]interface{}` and written back as an
+  `ArrayOfAnyType` itself, whose elements then do count. A typed array read on the last level
+  can therefore not be written back, unless it is empty.
+
 ### What requests can't express
 - `Write` sends a `time.Time` with `Type: "date"` or `"time"`, and a `duration`, with that
   `xsi:type`, not as the `dateTime` or `string` with a `ValueTypeQualifier` that the
@@ -575,7 +587,8 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
 - **Redirects:** the HTTP client that the library creates doesn't follow them, see
   [Redirects](#redirects).
 - **Responses:** limited in size (`Server.MaxResponseBytes`, see
-  [Response size](#response-size)), and a value may nest at most 64 levels deep. A
+  [Response size](#response-size)), and a value may nest at most 64 levels deep (see
+  [Nesting of values](#nesting-of-values)). A
   response beyond either limit is discarded with an error. The size limit doesn't bound the
   memory used: at the default, a hostile response can still demand close to 1 GB. Set a
   lower limit if the process has a memory budget.

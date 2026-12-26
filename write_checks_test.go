@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/big"
 	"net"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -283,4 +284,60 @@ func TestNamedSlicesOfOtherElements(t *testing.T) {
 	for _, value := range []interface{}{four{}, [4]byte{}, [2]int{}} {
 		r.checkSent(t, TValue{Value: value}, "")
 	}
+}
+
+// nestedSlices returns content inside the given number of []interface{} levels.
+func nestedSlices(levels int, content ...interface{}) []interface{} {
+	value := content
+	for i := 1; i < levels; i++ {
+		value = []interface{}{value}
+	}
+	return value
+}
+
+// TestWriteDepthIsTheOneThatCanBeRead pins down that a value nests at most 64 levels, the
+// limit for reading (see TestValueDepthIsTheDocumentedOne): the value is the first level, and
+// the elements of an ArrayOfAnyType are one level below it, whatever they are.
+func TestWriteDepthIsTheOneThatCanBeRead(t *testing.T) {
+	discardLog(t)
+	r := newWriteRecorder(t)
+	for name, tc := range map[string]struct {
+		content, read []interface{} // of the innermost array
+		levels        int           // of arrays that are allowed
+	}{
+		"empty array": {nil, nil, 64},
+		"scalar":      {[]interface{}{7}, []interface{}{7}, 63},
+		"typed array": {[]interface{}{[]int{7}}, []interface{}{[]interface{}{7}}, 63},
+		"bytes":       {[]interface{}{[]byte{7}}, []interface{}{[]byte{7}}, 63},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Not checkRead: the typed array is read as a []interface{}, whose elements need a
+			// level of their own when it is written back.
+			read := r.roundTrip(t, []TValue{{Type: "ArrayOfAnyType", Value: nestedSlices(tc.levels, tc.content...)}})
+			if want := nestedSlices(tc.levels, tc.read...); !reflect.DeepEqual(read[0].Value, interface{}(want)) {
+				t.Errorf("expected %v, got %v", want, read[0].Value)
+			}
+
+			for _, levels := range []int{tc.levels + 1, 3000} {
+				err := r.send(t, TValue{Type: "ArrayOfAnyType", Value: nestedSlices(levels, tc.content...)})
+				if err == nil || !strings.Contains(err.Error(), "more than 64 levels") || !strings.Contains(err.Error(), "Plant/A0") {
+					t.Errorf("%d levels: expected an error naming the item and the limit, got %v", levels, err)
+				}
+			}
+		})
+	}
+
+	// Without a limit, a slice that contains itself would never end.
+	loop := []interface{}{1, nil}
+	loop[1] = loop
+	if err := r.send(t, TValue{Type: "ArrayOfAnyType", Value: loop}); err == nil {
+		t.Error("expected an error for a slice that contains itself")
+	}
+
+	// Arrays next to each other don't add up.
+	siblings := make([]interface{}, 65)
+	for i := range siblings {
+		siblings[i] = []interface{}{7}
+	}
+	r.checkRead(t, []TValue{{Type: "ArrayOfAnyType", Value: siblings}}, []TValue{{Type: "ArrayOfAnyType", Value: siblings}})
 }
