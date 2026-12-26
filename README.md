@@ -201,6 +201,9 @@ for _, item := range readResponse.Response.ItemList.Items {
 }
 ```
 
+Without any items `Read` returns an error and sends nothing, as the specification requires at
+least one (section 3.3.1). The same applies to `Write` and `Subscribe`.
+
 An item's `Value.Value` is `nil` if the server returned no value for it or a null value
 (`xsi:nil="true"`), e.g. for a write-only item, and in the case of a failed item described
 below. Check for `nil` before using a type assertion that panics. The same applies to the
@@ -429,9 +432,9 @@ default. If the server rejects an item, `err` is an `*OpcResponseError` (see
 [Errors](#errors)). `ServerSubHandle` is empty if it rejected all items; otherwise the
 subscription exists despite the error and has to be canceled when it isn't used.
 
-`Subscribe` returns an error without contacting the server if the subscription ping rate
-or an item's `RequestedSamplingRate` exceeds `math.MaxInt32`, or if an item's `DeadBand`
-is not between 0 and 100 (percent).
+`Subscribe` returns an error without contacting the server if there are no items, if the
+subscription ping rate or an item's `RequestedSamplingRate` exceeds `math.MaxInt32`, or if
+an item's `DeadBand` is not between 0 and 100 (percent).
 
 ### SubscriptionPolledRefresh and SubscriptionCancel
 ```go
@@ -467,6 +470,9 @@ if _, err := s.SubscriptionCancel(context.Background(), serverSubHandle, "ns1", 
     log.Print(err)
 }
 ```
+
+`SubscriptionPolledRefresh` returns an error without contacting the server if the handle is
+empty, e.g. because `Subscribe` created no subscription.
 
 The third argument of `SubscriptionPolledRefresh` is a hold offset in milliseconds, not the
 ping rate of `Subscribe`: it is added to `TServerTime.ServerTime` (or, with

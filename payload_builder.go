@@ -3,6 +3,7 @@ package gopcxmlda
 import (
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -21,6 +22,16 @@ func checkHandleCount(itemCount int, clientItemHandles []string) error {
 	if len(clientItemHandles) != itemCount {
 		return fmt.Errorf("gopcxmlda: got %d ClientItemHandles for %d items, lengths must match",
 			len(clientItemHandles), itemCount)
+	}
+	return nil
+}
+
+// checkHasItems returns an error if there are no items. The schema allows an empty item list
+// only for code generation tools, the text of the specification does not (sections 3.3.1,
+// 3.4.1 and 3.5.1).
+func checkHasItems(operation string, items []TItem) error {
+	if len(items) == 0 {
+		return fmt.Errorf("gopcxmlda: %s needs at least one item", operation)
 	}
 	return nil
 }
@@ -206,6 +217,9 @@ type xmlReadRequest struct {
 func buildReadPayload(s *Server, ClientRequestHandle *string, ClientItemHandles *[]string, namespace string,
 	items []TItem, options map[string]interface{}) (string, error) {
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
+		return "", err
+	}
+	if err := checkHasItems("Read", items); err != nil {
 		return "", err
 	}
 	// MaxAge belongs on the item list, not in <Options>, so it is taken out of the
@@ -602,6 +616,9 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
 		return "", err
 	}
+	if err := checkHasItems("Write", items); err != nil {
+		return "", err
+	}
 
 	// make sure all items have a (correct) opc-xml-da type
 	items, err := setOpcXmlDaTypes(items)
@@ -681,6 +698,9 @@ type xmlSubscribeRequest struct {
 func buildSubscribePayload(namespace string, items []TItem, ClientRequestHandle *string, ClientItemHandles *[]string,
 	returnValuesOnReply bool, subscriptionPingRate uint, options map[string]interface{}) (string, error) {
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
+		return "", err
+	}
+	if err := checkHasItems("Subscribe", items); err != nil {
 		return "", err
 	}
 	// SubscriptionPingRate and RequestedSamplingRate are an xs:int, and the deadband is a
@@ -771,6 +791,10 @@ type xmlSubscriptionPolledRefreshRequest struct {
 
 func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace string, ClientRequestHandle *string,
 	SubscriptionPingRate uint, options map[string]interface{}, ServerTime TServerTime) (string, error) {
+	// "At least one handle is required" (section 3.6.1), and an empty text is none.
+	if serverSubHandle == "" {
+		return "", errors.New("gopcxmlda: SubscriptionPolledRefresh needs a serverSubHandle")
+	}
 	holdTime, err := calcHoldTime(SubscriptionPingRate, ServerTime)
 	if err != nil {
 		return "", err

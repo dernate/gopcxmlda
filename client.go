@@ -167,7 +167,7 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items ([]TItem): The items to read from the server.
+// - items ([]TItem): The items to read from the server. Without any, an error is returned and nothing is sent.
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
@@ -311,7 +311,7 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items ([]TItem): The items to write to the server. Of each item, ItemPath, ItemName and Value are sent; see TItem. Value.Value must not be nil, even if Value.Type is set, and must be a slice if Value.Type is an ArrayOf* type. An empty Value.Type is inferred; the items are not modified.
+// - items ([]TItem): The items to write to the server. Without any, an error is returned and nothing is sent. Of each item, ItemPath, ItemName and Value are sent; see TItem. Value.Value must not be nil, even if Value.Type is set, and must be a slice if Value.Type is an ArrayOf* type. An empty Value.Type is inferred; the items are not modified.
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
@@ -396,7 +396,7 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items: A slice of TItem representing the items to be subscribed to.
+// - items: A slice of TItem representing the items to be subscribed to. Without any, an error is returned and nothing is sent.
 // - ClientRequestHandle: A pointer to a string representing the client request handle. If not provided, it will be generated.
 // - ClientItemHandles: A pointer to a slice of strings representing the client item handles. If not provided, they will be generated.
 // - namespace: A string representing the namespace. Defaults to "ns0" if not provided.
@@ -510,7 +510,7 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - serverSubHandle (string): The handle of the server subscription to refresh (given by the server).
+// - serverSubHandle (string): The handle of the server subscription to refresh (given by the server). If it is empty, an error is returned and nothing is sent.
 // - SubscriptionPingRate (uint): The hold offset in milliseconds. It is added to the time given by ServerTime to form the request's absolute HoldTime, before which the server does not return. Despite its name it is not the SubscriptionPingRate of Subscribe.
 // - namespace (string): The namespace to be used for the subscription. If empty, defaults to "ns0".
 // - ClientRequestHandle (*string): A pointer to a string representing the client request handle. If empty, a new handle will be generated.
