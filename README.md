@@ -455,8 +455,9 @@ With a zero `TServerTime{}` no `HoldTime` is sent. The specification says for th
 request back or to wait for changes, so pace a polling loop yourself or pass a time.
 
 So keep the previous `ReplyTime` when a call failed or the reply carried none. Passing the
-zero time on instead sends no `HoldTime`: the server then ignores `WaitTime` and answers at
-once, and the loop is no longer throttled.
+zero time on instead sends no `HoldTime`: by the specification the server then ignores
+`WaitTime` and answers at once, and the loop is no longer throttled. Servers have been seen
+that wait the 500 ms all the same when nothing has changed, so rely on neither.
 
 `ReplyTime` and `ReceiveTime` are returned as the server sent them, with the zone it named.
 Don't take them for the current time: servers have been seen that send them one or two
