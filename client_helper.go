@@ -17,8 +17,9 @@ import (
 const DefaultTimeout = 10 * time.Second
 
 // DefaultMaxResponseBytes is used for a Server whose MaxResponseBytes field is zero or
-// negative: 32 MiB.
-const DefaultMaxResponseBytes = 32 << 20
+// negative: 8 MiB. Decoding a response built for the purpose needs up to about 100 times its
+// size, so this keeps the memory used below about 1 GB.
+const DefaultMaxResponseBytes = 8 << 20
 
 // validate checks that the Server is usable before a request is built or sent.
 func (s *Server) validate() error {

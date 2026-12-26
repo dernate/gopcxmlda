@@ -79,7 +79,7 @@ Only 301, 302, 303, 307 and 308 count as redirects. Any other 3xx status (300, 3
 with whatever the body decodes to.
 
 ### Response size
-A response may have at most 32 MiB (`gopcxmlda.DefaultMaxResponseBytes`), counted after
+A response may have at most 8 MiB (`gopcxmlda.DefaultMaxResponseBytes`), counted after
 decompression. A larger one is an error, and nothing of it is decoded. Set
 `Server.MaxResponseBytes` to change the limit, e.g. for very large `Browse` results. To
 detect the error, use `errors.As` with an `*http.MaxBytesError`.
@@ -92,8 +92,8 @@ size. Rough factors, measured with responses of 1 to 4 MiB:
 | ordinary `Read` | 5 times | 2 times |
 | made of empty `<Items/>` elements (the worst found) | 75 to 100 times | 30 times |
 
-So at the default limit a hostile response can still demand gigabytes. If the process has
-to stay within a memory budget, set `MaxResponseBytes` to about a hundredth of it.
+So at the default limit a hostile response can still demand close to 1 GB. If the process
+has to stay within a memory budget, set `MaxResponseBytes` to about a hundredth of it.
 
 ### GetStatus
 ```go
@@ -221,8 +221,8 @@ properties, err := s.GetProperties(context.Background(), items, propertyOptions,
 - **Responses:** limited in size (`Server.MaxResponseBytes`, see
   [Response size](#response-size)), and a value may nest at most 64 levels deep. A
   response beyond either limit is discarded with an error. The size limit doesn't bound the
-  memory used: at the default, a hostile response can still demand gigabytes. Set a lower
-  limit if the process has a memory budget.
+  memory used: at the default, a hostile response can still demand close to 1 GB. Set a
+  lower limit if the process has a memory budget.
 - **Your own `Server.Client`:** it brings its own redirect policy, TLS configuration and
   timeouts. The library changes none of them, and `Server.Timeout` has no effect on it.
   The limits on responses still apply.

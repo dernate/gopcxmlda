@@ -277,8 +277,8 @@ func TestResponseSizeLimit(t *testing.T) {
 }
 
 func TestMaxResponseBytesDefault(t *testing.T) {
-	if DefaultMaxResponseBytes != 32<<20 {
-		t.Errorf("expected a default of 32 MiB, got %d", DefaultMaxResponseBytes)
+	if DefaultMaxResponseBytes != 8<<20 { // the number the README and the doc comments name
+		t.Errorf("expected a default of 8 MiB, got %d", DefaultMaxResponseBytes)
 	}
 	for configured, want := range map[int64]int64{
 		0: DefaultMaxResponseBytes, -1: DefaultMaxResponseBytes, 1: 1, 64 << 20: 64 << 20,
