@@ -306,7 +306,9 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // A number outside the range of its integer type (byte, short, int, long and their unsigned
 // forms), inferred or set, single value or array element, is an error, and nothing is sent.
 // A Go int or uint is inferred as int or unsignedInt, which are 32-bit; pass larger values as
-// int64 or uint64 (long, unsignedLong). Strings are not checked.
+// int64 or uint64 (long, unsignedLong). A fraction, an infinity or NaN for an integer type and
+// a finite number beyond the range of float for that type are errors, too. Strings are not
+// checked, except for decimal.
 //
 // A time.Time is sent in its own zone, or in UTC if its zone offset is not a whole number of
 // minutes; a date then keeps its day, and its offset is cut to minutes. A zone offset beyond 14

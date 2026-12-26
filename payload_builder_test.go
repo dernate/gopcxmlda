@@ -463,7 +463,7 @@ func TestWriteDecimalLexicalForms(t *testing.T) {
 
 // TestWriteWholeFloatAsInteger pins down that a whole float forced to an integer type is
 // written without an exponent, which the XML Schema integer types don't have (p. 23,
-// section 2.7.1).
+// section 2.7.1). For other floats see TestWriteNumbersThatDoNotFitTheirType.
 func TestWriteWholeFloatAsInteger(t *testing.T) {
 	for _, typ := range []string{"int", "long", "unsignedInt", "unsignedLong"} {
 		element := writtenValue(t, TValue{Type: typ, Value: 1e6})
@@ -487,11 +487,6 @@ func TestWriteWholeFloatAsInteger(t *testing.T) {
 		{TValue{Type: "long", Value: 1e18}, `>1000000000000000000<`},
 		{TValue{Type: "ArrayOfInt", Value: []float64{1e6, -3}}, `<ns1:int>1000000</ns1:int><ns1:int>-3</ns1:int>`},
 		{TValue{Type: "ArrayOfUnsignedLong", Value: []interface{}{float32(1e7)}}, `<ns1:unsignedLong>10000000</ns1:unsignedLong>`},
-		// Other floats forced to an integer type are sent unchanged.
-		{TValue{Type: "int", Value: 1.5}, `>1.5<`},
-		{TValue{Type: "int", Value: 1234567.5}, `>1.2345675e+06<`},
-		{TValue{Type: "int", Value: math.Inf(1)}, `>INF<`},
-		{TValue{Type: "int", Value: math.NaN()}, `>NaN<`},
 	} {
 		if element := writtenValue(t, tc.value); !strings.Contains(element, tc.want) {
 			t.Errorf("%T(%v) as %s: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, element)
@@ -1350,9 +1345,9 @@ func TestWriteWholeFloatAsIntegerIsExact(t *testing.T) {
 	add("unsignedLong", float32(-1), false, "-1")
 	add("unsignedLong", float32(18446742974197923840), true, "18446742974197923840")
 	add("unsignedLong", float32(1<<64), false, "18446744073709551616")
-	// Negative zero keeps its sign, which XML Schema allows for zero in every integer type.
+	// Negative zero keeps its sign only in a signed type: the decoder rejects it in the others.
 	add("int", math.Copysign(0, -1), true, "-0")
-	add("unsignedInt", float32(math.Copysign(0, -1)), true, "-0")
+	add("unsignedInt", float32(math.Copysign(0, -1)), true, "0")
 
 	for _, tc := range cases {
 		shapes := map[string]TValue{"scalar": {Type: tc.typ, Value: tc.value}}
@@ -1390,7 +1385,6 @@ func TestWriteWholeFloatAsIntegerIsExact(t *testing.T) {
 // TestWriteFloatsNotForcedToAnIntegerKeepTheirForm pins down that only whole floats sent as
 // an integer type are written with all their digits.
 func TestWriteFloatsNotForcedToAnIntegerKeepTheirForm(t *testing.T) {
-	type celsius float64
 	for _, tc := range []struct {
 		value TValue
 		want  string
@@ -1400,9 +1394,6 @@ func TestWriteFloatsNotForcedToAnIntegerKeepTheirForm(t *testing.T) {
 		{TValue{Type: "decimal", Value: float32(2147483520)}, `xsd:decimal">2147483500<`},
 		{TValue{Type: "decimal", Value: float64(1 << 60)}, `xsd:decimal">1152921504606847000<`},
 		{TValue{Type: "string", Value: 1e21}, `xsd:string">1e+21<`},
-		{TValue{Type: "int", Value: 1234567.5}, `xsd:int">1.2345675e+06<`},
-		{TValue{Type: "int", Value: float32(0.1)}, `xsd:int">0.1<`},
-		{TValue{Type: "long", Value: celsius(1e21)}, `xsd:long">1e+21<`},
 		{TValue{Type: "ArrayOfDouble", Value: []float64{1 << 60}}, `<ns1:double>1.152921504606847e+18</ns1:double>`},
 		{TValue{Type: "ArrayOfAnyType", Value: []interface{}{float64(1 << 60)}}, `xsd:double">1.152921504606847e+18<`},
 	} {

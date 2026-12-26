@@ -2,6 +2,8 @@ package gopcxmlda
 
 import (
 	"context"
+	"math"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -156,5 +158,92 @@ func TestTimeOptionOutsideTheYearsIsAnError(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// checkSent sends value and checks its text: want is what stands between the tags of a single
+// value or of the last array element, or empty if value has to be refused.
+func (r *writeRecorder) checkSent(t *testing.T, value TValue, want string) {
+	t.Helper()
+	err := r.send(t, value)
+	switch {
+	case want == "" && err == nil:
+		t.Errorf("%T(%v) as %q: expected an error, but it was sent: %s", value.Value, value.Value, value.Type, r.request)
+	case want == "" && !strings.Contains(err.Error(), "Plant/A0"):
+		t.Errorf("%T(%v) as %q: expected the error to name the item: %v", value.Value, value.Value, value.Type, err)
+	case want != "" && err != nil:
+		t.Errorf("%T(%v) as %q: %v", value.Value, value.Value, value.Type, err)
+	case want != "" && !strings.Contains(string(r.request), ">"+want+"</"):
+		t.Errorf("%T(%v) as %q: expected %s in %s", value.Value, value.Value, value.Type, want, r.request)
+	}
+}
+
+// TestWriteNumbersThatDoNotFitTheirType pins down which numbers are sent as float and as the
+// integer types (p. 23, section 2.7.1): a float holds what rounds to a finite float32, and
+// INF and NaN, and the integer types have neither fractions, INF nor NaN, and the unsigned
+// ones no negative zero. Text of the caller's own is not checked.
+func TestWriteNumbersThatDoNotFitTheirType(t *testing.T) {
+	discardLog(t)
+	type level float64
+	type ratio float32
+	negativeZero := math.Copysign(0, -1)
+	r := newWriteRecorder(t)
+	for _, tc := range []struct {
+		typ   string
+		value interface{}
+		want  string // empty if it is an error
+	}{
+		{"float", math.MaxFloat32, "3.4028234663852886e+38"},
+		{"float", -math.MaxFloat32, "-3.4028234663852886e+38"},
+		{"float", 3.4028235e38, "3.4028235e+38"}, // rounds to math.MaxFloat32
+		{"float", 3.4028236e38, ""},
+		{"float", -3.4028236e38, ""},
+		{"float", 1e39, ""},
+		{"float", math.MaxFloat64, ""},
+		{"float", level(1e39), ""},
+		{"float", level(1.5), "1.5"},
+		{"float", 1e-300, "1e-300"}, // rounds to 0
+		{"float", math.Inf(1), "INF"},
+		{"float", math.Inf(-1), "-INF"},
+		{"float", math.NaN(), "NaN"},
+		{"float", float32(math.MaxFloat32), "3.4028235e+38"},
+		{"float", "1e39", "1e39"},
+		{"double", 1e39, "1e+39"},
+		{"double", math.Inf(1), "INF"},
+		{"double", math.NaN(), "NaN"},
+	} {
+		r.checkSent(t, TValue{Type: tc.typ, Value: tc.value}, tc.want)
+		array := "ArrayOf" + strings.ToUpper(tc.typ[:1]) + tc.typ[1:]
+		if _, named := tc.value.(level); !named { // elements must be of the basic types
+			r.checkSent(t, TValue{Type: array, Value: []interface{}{1.5, tc.value}}, tc.want)
+		}
+	}
+
+	for typ := range integerTypes {
+		zero := "-0"
+		if strings.HasPrefix(typ, "unsigned") {
+			zero = "0"
+		}
+		for _, tc := range []struct {
+			value interface{}
+			want  string
+		}{
+			{1.5, ""}, {-0.5, ""}, {float32(0.1), ""}, {math.SmallestNonzeroFloat64, ""},
+			{math.Inf(1), ""}, {math.Inf(-1), ""}, {math.NaN(), ""}, {float32(math.Inf(1)), ""}, {float32(math.NaN()), ""},
+			{level(1.5), ""}, {ratio(math.NaN()), ""}, {big.NewFloat(1.5), ""}, {big.NewRat(1, 4), ""},
+			{level(1e6), ""}, // its text is 1e+06, as for a decimal
+			{100.0, "100"}, {float32(100), "100"}, {level(100), "100"}, {big.NewFloat(100), "100"},
+			{negativeZero, zero}, {float32(negativeZero), zero}, {level(negativeZero), zero},
+			{"1.5", "1.5"}, {"NaN", "NaN"}, {"-0", "-0"}, {" 5 ", " 5 "},
+		} {
+			r.checkSent(t, TValue{Type: typ, Value: tc.value}, tc.want)
+			switch tc.value.(type) {
+			case float64, float32, string:
+				if typ != "unsignedByte" { // there is no array of it
+					array := "ArrayOf" + strings.ToUpper(typ[:1]) + typ[1:]
+					r.checkSent(t, TValue{Type: array, Value: []interface{}{1, tc.value}}, tc.want)
+				}
+			}
+		}
 	}
 }

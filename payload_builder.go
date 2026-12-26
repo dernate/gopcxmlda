@@ -406,9 +406,13 @@ const xmlWhitespace = " \t\r\n"
 // For decimal, a result that is no decimal literal, apart from surrounding XML whitespace,
 // is an error, whatever the Go type: only float32 and float64 are converted to fixed-point
 // notation, any other value has to come out as a decimal literal by itself. The text
-// itself is returned unchanged.
+// itself is returned unchanged, except that a negative zero loses its sign as an unsigned
+// integer type unless it is a string.
 func formatXsdScalar(typ string, value interface{}) (string, error) {
 	text, err := formatXsdText(typ, value)
+	if text == "-0" && integerTypes[typ] && strings.HasPrefix(typ, "unsigned") && reflect.ValueOf(value).Kind() != reflect.String {
+		text = "0"
+	}
 	if err == nil && typ == "decimal" && !decimalLiteral.MatchString(strings.Trim(text, xmlWhitespace)) {
 		return "", fmt.Errorf("%q can't be written as a decimal", text)
 	}

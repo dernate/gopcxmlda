@@ -307,10 +307,10 @@ kept, so a `byte` element is written as `short`, `unsignedByte` as `unsignedShor
 `unsignedInt` as `unsignedLong`, `decimal` as `double`, `date` and `time` as `dateTime`,
 `duration` and `QName` as `string`, and a nested array as a nested `ArrayOfAnyType`; a
 null element makes `Write` return an error. Infinities and NaN can be written as `float`
-or `double`, but are an error for `decimal`, which has no such values. A `float32` or
+or `double`, but are an error for `decimal` and the integer types, which have no such values. A `float32` or
 `float64` is sent as `decimal` in fixed-point notation; any other value has to come out as
 a plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named
-float type holding 1e6 is an error too. A string may omit the digits before
+float type holding 1e6 is an error too. The last two are also errors for an integer type. A string may omit the digits before
 or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given.
 
 A `time.Time` is sent as `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date
@@ -329,8 +329,11 @@ inferred or set: `byte` is -128 to 127, `unsignedByte` 0 to 255, `short`, `int` 
 are the signed 16-, 32- and 64-bit integers, `unsignedShort`, `unsignedInt` and
 `unsignedLong` the unsigned ones. Go's `int` and `uint` are inferred as `int` and
 `unsignedInt`, which are 32-bit; pass larger values as `int64` or `uint64`, which are sent
-as `long` and `unsignedLong`. Strings are sent as given and their range is not checked.
-There is no `ArrayOfUnsignedByte` in OPC XML-DA, which carries bytes as `base64Binary`
+as `long` and `unsignedLong`. A fraction for an integer type is an error too, as is a finite
+`float64` beyond the range of `float` (about ±3.4e38) with `Type: "float"`; within it, the
+server gets more digits than a `float` holds and rounds. A negative zero is sent as `0` in the
+unsigned types. Strings are sent as given: neither their range nor their form is checked,
+except for `decimal`. There is no `ArrayOfUnsignedByte` in OPC XML-DA, which carries bytes as `base64Binary`
 (section 2.7.1), so the library doesn't know it as an array type: a `[]int{300}` with that
 `Type` is sent under that name with `int` elements, checked against the range of `int` only.
 

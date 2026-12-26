@@ -258,10 +258,14 @@ func promisedFloat(typ string, f float64, bitSize int, element bool) (interface{
 		}
 		return digits, arrives
 	case "float":
-		if bitSize == 32 || float64(float32(f)) == f {
-			return float32(f), arrives
+		if !special && math.IsInf(float64(float32(f)), 0) {
+			return nil, refused
 		}
-		return nil, outOfScope // digits a float doesn't have
+		nearest, err := strconv.ParseFloat(digits, 32)
+		if err != nil {
+			panic(err)
+		}
+		return float32(nearest), arrives
 	case "decimal":
 		if special {
 			return nil, refused
@@ -274,9 +278,12 @@ func promisedFloat(typ string, f float64, bitSize int, element bool) (interface{
 		}
 		return wide, arrives
 	}
-	// The integer types have neither fractions, infinities nor a negative zero.
-	if special || f != math.Trunc(f) || f == 0 && math.Signbit(f) {
+	if _, ok := integerLimits[typ]; !ok {
 		return nil, outOfScope
+	}
+	// The integer types have neither fractions nor infinities. A negative zero is read as 0.
+	if special || f != math.Trunc(f) {
+		return nil, refused
 	}
 	n, _ := new(big.Float).SetFloat64(f).Int(nil)
 	return promisedInteger(typ, n, element)
@@ -476,7 +483,7 @@ func roundTripValues() []interface{} {
 		year10000.AddDate(-10001, 0, 0), time.Time{}, time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC),
 		float32(0), float32(math.Copysign(0, -1)), float32(1.5), float32(-0.1), float32(16777216), float32(math.MaxFloat32),
 		float32(math.SmallestNonzeroFloat32), float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN()),
-		0.0, math.Copysign(0, -1), 2.25, -0.1, 1e6, 1e21, float64(1 << 60), math.MaxFloat64, math.SmallestNonzeroFloat64,
+		0.0, math.Copysign(0, -1), 2.25, -0.1, 1e6, 1e21, float64(1 << 60), math.MaxFloat32, 3.4028236e38, math.MaxFloat64, math.SmallestNonzeroFloat64,
 		math.Inf(1), math.Inf(-1), math.NaN(),
 
 		[]bool{}, []bool{true, false}, []string{}, []string{"", "a<b", "温度"}, []string{"ok", "\x01"},
