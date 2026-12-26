@@ -178,7 +178,8 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // The keys of the options map are sent verbatim as attributes of the request's <Options>
 // element (the exception is "MaxAge", see below), apart from XML whitespace around a key,
 // which is trimmed; a key that is empty then is left out, and two keys that are equal then
-// are an error. Otherwise only their form is checked, see Server. The attributes
+// are an error. So is a value that is a slice, map, struct or pointer without a text form of its
+// own, such as a String method. Otherwise only their form is checked, see Server. The attributes
 // of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",

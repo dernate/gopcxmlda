@@ -22,7 +22,8 @@ const xsiNamespace = "http://www.w3.org/2001/XMLSchema-instance"
 // the elements of an ArrayOfAnyType are one level below it. Real OPC values nest one or
 // two. Decoding recurses once per level, so without a limit a response could overflow
 // the goroutine stack - a fatal error that no caller can recover from. Writing has the same
-// limit, so that what is sent can be read back; it stops a slice that contains itself, too.
+// limit, so that what is sent can be read back. It stops a slice that contains itself, too,
+// as an ArrayOfAnyType; for every other type, see hasOwnText.
 const maxValueDepth = 64
 
 // findTypeAttr locates the xsi:type attribute among attrs by name, rather than
@@ -778,7 +779,8 @@ func checkValueKind(typ string, value interface{}, depth int) error {
 		var err error
 		if strings.HasPrefix(elemType, "ArrayOf") {
 			err = checkValueKind(elemType, elem, depth+1)
-		} else {
+		} else if err = checkScalarKind(elemType, elem); err == nil {
+			// Only now, as it formats elem with fmt, see hasOwnText.
 			err = checkNumberFits(elemType, elem)
 		}
 		if err != nil {
@@ -852,6 +854,18 @@ func checkNumberFits(typ string, value interface{}) error {
 	return fmt.Errorf("%s is out of range for %s (%d to %d)%s", text, typ, lowest, highest, hint)
 }
 
+// hasOwnText reports whether value defines its own text form, e.g. a *big.Int, which fmt then
+// uses. fmt walks any other slice, array, map, struct or pointer to one by itself, without a
+// limit: one that contains itself, or is nested very deep, overflows the goroutine stack, a
+// fatal error that no caller can recover from. So such a value must not get to fmt.
+func hasOwnText(value interface{}) bool {
+	switch value.(type) {
+	case fmt.Formatter, fmt.Stringer, error:
+		return true
+	}
+	return false
+}
+
 // checkScalarKind is checkValueKind for a single value, i.e. for a typ other than ArrayOf*
 // or for an array element. The acceptance of types with their own text form only takes
 // effect for a typ other than ArrayOf*: array elements must have a type that
@@ -873,9 +887,10 @@ func checkScalarKind(typ string, value interface{}) error {
 			return nil
 		case *time.Time:
 			// Its String method doesn't return an XML Schema form.
-		case fmt.Formatter, fmt.Stringer, error:
-			// The value defines its own text form, e.g. a *big.Int.
-			return nil
+		default:
+			if hasOwnText(value) {
+				return nil
+			}
 		}
 	default:
 		return nil
