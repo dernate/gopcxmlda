@@ -140,7 +140,7 @@ type xmlGetStatusRequest struct {
 func buildGetStatusPayload(s *Server, namespace string, ClientRequestHandle *string) (string, error) {
 	body := xmlGetStatusRequest{
 		XMLName:             xml.Name{Local: namespace + ":GetStatus"},
-		LocaleID:            s.LocaleID,
+		LocaleID:            s.localeID(),
 		ClientRequestHandle: *ClientRequestHandle,
 	}
 	return marshalPayload(namespace, body)
@@ -246,7 +246,7 @@ type xmlBrowseRequest struct {
 func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string, namespace string, options TBrowseOptions) (string, error) {
 	body := xmlBrowseRequest{
 		XMLName:              xml.Name{Local: namespace + ":Browse"},
-		LocaleID:             s.LocaleID,
+		LocaleID:             s.localeID(),
 		ItemPath:             itemPath,
 		ClientRequestHandle:  *ClientRequestHandle,
 		ItemName:             options.ItemName,
@@ -803,7 +803,7 @@ func buildGetPropertiesPayload(s *Server, ClientRequestHandle *string, namespace
 
 	body := xmlGetPropertiesRequest{
 		XMLName:              xml.Name{Local: namespace + ":GetProperties"},
-		LocaleID:             s.LocaleID,
+		LocaleID:             s.localeID(),
 		ClientRequestHandle:  *ClientRequestHandle,
 		ReturnAllProperties:  PropertyOptions.ReturnAllProperties,
 		ReturnPropertyValues: PropertyOptions.ReturnPropertyValues,
