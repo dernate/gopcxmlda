@@ -21,7 +21,8 @@ const xsiNamespace = "http://www.w3.org/2001/XMLSchema-instance"
 // maxValueDepth is the number of levels a value may nest: a <Value> is the first level,
 // the elements of an ArrayOfAnyType are one level below it. Real OPC values nest one or
 // two. Decoding recurses once per level, so without a limit a response could overflow
-// the goroutine stack - a fatal error that no caller can recover from.
+// the goroutine stack - a fatal error that no caller can recover from. Writing has the same
+// limit, so that what is sent can be read back; it stops a slice that contains itself, too.
 const maxValueDepth = 64
 
 // findTypeAttr locates the xsi:type attribute among attrs by name, rather than
@@ -733,7 +734,7 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 			}
 			items[i].Value.Type = item
 		}
-		if err := checkValueKind(items[i].Value.Type, items[i].Value.Value); err != nil {
+		if err := checkValueKind(items[i].Value.Type, items[i].Value.Value, 1); err != nil {
 			return nil, fmt.Errorf("gopcxmlda: item %d (%q): %w", i, items[i].ItemName, err)
 		}
 	}
@@ -745,7 +746,8 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 // fit its type, see checkNumberFits. It deliberately doesn't check whether the Go type
 // matches typ any further: setting Value.Type is how callers force a type, e.g. to send an
 // int as double.
-func checkValueKind(typ string, value interface{}) error {
+// depth is the value's own nesting level; a value deeper than maxValueDepth is an error.
+func checkValueKind(typ string, value interface{}, depth int) error {
 	if !strings.HasPrefix(typ, "ArrayOf") {
 		if err := checkScalarKind(typ, value); err != nil {
 			return err
@@ -756,6 +758,9 @@ func checkValueKind(typ string, value interface{}) error {
 		return fmt.Errorf("a value of type %T can't be written as %s, which takes a slice", value, typ)
 	}
 	rv := reflect.ValueOf(value)
+	if typ == "ArrayOfAnyType" && rv.Len() > 0 && depth >= maxValueDepth {
+		return fmt.Errorf("the value nests more than %d levels deep", maxValueDepth)
+	}
 	for i := 0; i < rv.Len(); i++ {
 		elem := rv.Index(i).Interface()
 		// The element's type as xmlWriteValue determines it.
@@ -772,7 +777,7 @@ func checkValueKind(typ string, value interface{}) error {
 		}
 		var err error
 		if strings.HasPrefix(elemType, "ArrayOf") {
-			err = checkValueKind(elemType, elem)
+			err = checkValueKind(elemType, elem, depth+1)
 		} else {
 			err = checkNumberFits(elemType, elem)
 		}
