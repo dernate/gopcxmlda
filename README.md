@@ -311,9 +311,12 @@ or `double`, but are an error for `decimal`, which has no such values. A `float3
 `float64` is sent as `decimal` in fixed-point notation; any other value has to come out as
 a plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named
 float type holding 1e6 is an error too. A string may omit the digits before
-or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given. A `time.Time` is sent as
-`dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
-with its zone.
+or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given.
+
+A `time.Time` is sent as `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date
+or time of day, each with its zone. A zone offset in XML has no seconds. A time whose offset
+does, such as the historical local mean time +00:53:28, is therefore sent as the same instant
+in UTC. A `date` is no instant: it keeps its day, with the offset cut to minutes.
 
 A string value, like every other text, has to be one XML can carry, see
 [Text in requests](#text-in-requests).

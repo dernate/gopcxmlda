@@ -409,13 +409,7 @@ func formatXsdScalar(typ string, value interface{}) (string, error) {
 func formatXsdText(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
-		switch typ {
-		case "date":
-			return v.Format("2006-01-02Z07:00"), nil
-		case "time":
-			return v.Format("15:04:05.999999999Z07:00"), nil
-		}
-		return v.Format(time.RFC3339Nano), nil
+		return formatXsdTime(typ, v), nil
 	case float32:
 		return formatXsdFloat(typ, float64(v), 32)
 	case float64:
@@ -425,6 +419,23 @@ func formatXsdText(typ string, value interface{}) (string, error) {
 	default:
 		return fmt.Sprintf("%v", value), nil
 	}
+}
+
+// formatXsdTime renders t as an xsd:date or xsd:time or, for any other typ, an xsd:dateTime,
+// in its own zone. A zone designator has no seconds, so a time whose offset does (historical
+// local mean times) is rendered as the same instant in UTC. A date is no instant: it keeps its
+// day, and its offset loses the seconds.
+func formatXsdTime(typ string, t time.Time) string {
+	if typ == "date" {
+		return t.Format("2006-01-02Z07:00")
+	}
+	if _, offset := t.Zone(); offset%60 != 0 {
+		t = t.UTC()
+	}
+	if typ == "time" {
+		return t.Format("15:04:05.999999999Z07:00")
+	}
+	return t.Format(time.RFC3339Nano)
 }
 
 func isWhole(f float64) bool {
@@ -678,13 +689,13 @@ func calcHoldTime(subscriptionPingRate uint, ServerTime TServerTime) (string, er
 	if ServerTime.UseClientTime {
 		now := time.Now()
 		next := now.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-		return next.Format(time.RFC3339Nano), nil
+		return formatXsdTime("dateTime", next), nil
 	}
 	if ServerTime.ServerTime.IsZero() {
 		return "", nil
 	}
 	next := ServerTime.ServerTime.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-	return next.Format(time.RFC3339Nano), nil
+	return formatXsdTime("dateTime", next), nil
 }
 
 type xmlItemID struct {
