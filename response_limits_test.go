@@ -147,9 +147,10 @@ func TestRelativeRedirectTargetIsCalledRelative(t *testing.T) {
 }
 
 // TestOtherStatusesAreOrdinaryErrors pins down that a 3xx status that is no redirect is
-// treated like any other status but 200: an error, along with what the body decodes to.
+// treated like any other status but 200, also another 2xx one: an error, along with what the
+// body decodes to, as the README says in "Redirects".
 func TestOtherStatusesAreOrdinaryErrors(t *testing.T) {
-	for _, status := range []int{300, 305, 306, 404, 500} {
+	for _, status := range []int{201, 300, 305, 306, 404, 500} {
 		written, err := callWrite(redirectingServer(t, status, "/other/xmlda"))
 		if err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "redirect") {
 			t.Errorf("%d: expected an error naming only the status, got: %v", status, err)

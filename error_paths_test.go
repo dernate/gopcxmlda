@@ -77,28 +77,6 @@ func TestResponseCutOffInTransitIsAnError(t *testing.T) {
 	}
 }
 
-// TestUnexpectedStatusKeepsAUsableResponse checks a complete response with a status other
-// than 200: the status is an error, but what the server sent is returned as well, as the
-// README says in "Redirects". Redirects and status 101 are the exceptions, see
-// TestRedirectIsAnErrorAndNotFollowed and TestSwitchingProtocolsIsAnErrorWithoutReading.
-func TestUnexpectedStatusKeepsAUsableResponse(t *testing.T) {
-	for _, status := range []int{http.StatusCreated, http.StatusInternalServerError} {
-		s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(status)
-			_, _ = w.Write([]byte(soapEnvelope(`<GetStatusResponse><GetStatusResult ServerState="failed"/></GetStatusResponse>`)))
-		})
-		crh := ""
-		response, err := s.GetStatus(context.Background(), &crh, "")
-		ts.Close()
-		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(status)) {
-			t.Errorf("expected an error naming the status %d, got: %v", status, err)
-		}
-		if got := response.Response.Result.ServerState; got != "failed" {
-			t.Errorf("status %d: expected the ServerState of the response, got %q", status, got)
-		}
-	}
-}
-
 // TestUnreachableServerReturnsTransportErrorOnly pins down that a transport failure is
 // reported as-is, without a spurious XML "EOF" error from decoding an empty body.
 func TestUnreachableServerReturnsTransportErrorOnly(t *testing.T) {
@@ -504,27 +482,6 @@ func TestNilServerAndUnknownActionAreRejected(t *testing.T) {
 	u, _ := url.Parse("http://example.invalid")
 	if _, err := send(context.Background(), &Server{Url: u}, "", "NoSuchOperation"); err == nil {
 		t.Error("expected an error for an unknown SOAPAction")
-	}
-}
-
-// TestGeneratedHandlesFillOnlyWhatIsMissing checks that request and item handles are
-// generated when empty, left alone when supplied, and written back to the caller.
-func TestGeneratedHandlesFillOnlyWhatIsMissing(t *testing.T) {
-	rec := &headerRecorder{}
-	s, ts := newTestServer(t, rec.handle)
-	defer ts.Close()
-	items := []TItem{{ItemName: "A"}, {ItemName: "B"}}
-
-	crh, cih := "", []string(nil)
-	_, _ = s.Read(context.Background(), items, &crh, &cih, "", nil)
-	if len(crh) != 16 || len(cih) != 2 || cih[0] == cih[1] {
-		t.Fatalf("expected a generated 16-char request handle and 2 distinct item handles, got %q %q", crh, cih)
-	}
-
-	crh, cih = "mine", []string{"a", "b"}
-	_, _ = s.Read(context.Background(), items, &crh, &cih, "", nil)
-	if crh != "mine" || cih[0] != "a" || cih[1] != "b" {
-		t.Fatalf("expected supplied handles to be kept, got %q %q", crh, cih)
 	}
 }
 

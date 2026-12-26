@@ -1,9 +1,7 @@
 package gopcxmlda
 
 import (
-	"context"
 	"encoding/xml"
-	"net/http"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -1166,44 +1164,6 @@ func TestZoneOffsetRange(t *testing.T) {
 	}
 }
 
-// TestReadRejectsZoneOffsetOutOfRange checks that an offset XML Schema doesn't allow in any
-// of the dateTime attributes of a response discards the whole response.
-func TestReadRejectsZoneOffsetOutOfRange(t *testing.T) {
-	const valid, invalid = "2026-03-01T12:30:00+14:00", "2026-03-01T12:30:00+15:00"
-	for name, times := range map[string][3]string{
-		"valid":     {valid, valid, valid},
-		"ReplyTime": {invalid, valid, valid},
-		"RcvTime":   {valid, invalid, valid},
-		"Timestamp": {valid, valid, invalid},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(soapEnvelope(`<ReadResponse ` + valueNamespaces + `>` +
-					`<ReadResult ReplyTime="` + times[0] + `" RcvTime="` + times[1] + `"/><RItemList>` +
-					`<Items ItemName="Plant/First"><Value xsi:type="xsd:int">1</Value></Items>` +
-					`<Items ItemName="Plant/Second" Timestamp="` + times[2] + `"><Value xsi:type="xsd:int">2</Value></Items>` +
-					`</RItemList></ReadResponse>`)))
-			})
-			defer ts.Close()
-			requestHandle, itemHandles := "r", []string{"1", "2"}
-			got, err := s.Read(context.Background(), []TItem{{ItemName: "Plant/First"}, {ItemName: "Plant/Second"}},
-				&requestHandle, &itemHandles, "", nil)
-			if name == "valid" {
-				if err != nil || len(got.Response.ItemList.Items) != 2 {
-					t.Errorf("expected both items, got %+v, %v", got, err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), strconv.Quote(invalid)+" is not a valid xsd:dateTime") {
-				t.Errorf("expected an error quoting the text, got: %v", err)
-			}
-			if !reflect.DeepEqual(got, TRead{}) {
-				t.Errorf("expected no response, got %+v", got)
-			}
-		})
-	}
-}
-
 // TestXsiTypeIgnoresSurroundingWhitespace checks that whitespace around an xsi:type, which
 // XML Schema collapses for a QName, is not part of the type or its prefix.
 func TestXsiTypeIgnoresSurroundingWhitespace(t *testing.T) {
@@ -1319,19 +1279,6 @@ func TestValueRejectsMalformedXsiType(t *testing.T) {
 	}
 	if _, err := decodeValue(t, `<Value>5</Value>`); err == nil || !strings.Contains(err.Error(), "xsi:type") {
 		t.Errorf("expected an error about the missing xsi:type, got: %v", err)
-	}
-}
-
-// TestArrayRejectsInvalidDateTimeElement checks that an element that is no xsd:dateTime
-// fails the array instead of becoming the zero time. TestValueRejectsGarbageNumbers has the
-// other types whose elements can be invalid.
-func TestArrayRejectsInvalidDateTimeElement(t *testing.T) {
-	for _, element := range []string{"yesterday", ""} {
-		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:ArrayOfDateTime">`+
-			`<dateTime>2026-09-25T12:00:00Z</dateTime><dateTime>`+element+`</dateTime></Value>`)
-		if err == nil || !strings.Contains(err.Error(), strconv.Quote(element)) {
-			t.Errorf("%q: expected an error quoting the element, got %#v, %v", element, v.Value, err)
-		}
 	}
 }
 

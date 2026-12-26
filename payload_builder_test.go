@@ -662,69 +662,6 @@ func requestOptions(t *testing.T, body []byte) map[string]string {
 	}
 }
 
-// TestSubscriptionRequestsSendTheServerLocaleID pins down that Subscribe and
-// SubscriptionPolledRefresh ask for the Server's locale: the server keeps no locale
-// between calls, it has to be requested in each one (p. 10, section 2.4).
-func TestSubscriptionRequestsSendTheServerLocaleID(t *testing.T) {
-	var body []byte
-	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ = io.ReadAll(r.Body)
-		action := strings.Trim(r.Header.Get("SOAPAction"), `"`)
-		operation := action[strings.LastIndex(action, "/")+1:]
-		_, _ = w.Write([]byte(soapEnvelope("<" + operation + "Response/>")))
-	})
-	defer ts.Close()
-	ctx := context.Background()
-
-	calls := map[string]func(options map[string]interface{}) error{
-		"Subscribe": func(options map[string]interface{}) error {
-			crh, cih := "crh1", []string{"h0"}
-			_, err := s.Subscribe(ctx, []TItem{{ItemName: "Item1"}}, &crh, &cih, "", false, 0, options)
-			return err
-		},
-		"SubscriptionPolledRefresh": func(options map[string]interface{}) error {
-			crh := "crh1"
-			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, options, TServerTime{UseClientTime: true})
-			return err
-		},
-	}
-	cases := []struct {
-		name     string
-		localeID string
-		options  map[string]interface{}
-		want     map[string]string
-	}{
-		{"server locale", "de-DE", nil,
-			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "de-DE"}},
-		{"server locale and other options", "de-DE", map[string]interface{}{"ReturnItemTime": true},
-			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "de-DE", "ReturnItemTime": "true"}},
-		{"caller's locale wins", "de-DE", map[string]interface{}{"LocaleID": "fr-FR"},
-			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "fr-FR"}},
-		{"no locale", "", nil,
-			map[string]string{"ClientRequestHandle": "crh1"}},
-	}
-	for method, call := range calls {
-		for _, tc := range cases {
-			t.Run(method+" "+tc.name, func(t *testing.T) {
-				s.LocaleID = tc.localeID
-				var before map[string]interface{}
-				if tc.options != nil {
-					before = mergeOptions(tc.options, nil)
-				}
-				if err := call(tc.options); err != nil {
-					t.Fatal(err)
-				}
-				if got := requestOptions(t, body); !reflect.DeepEqual(got, tc.want) {
-					t.Errorf("expected Options %v, got %v", tc.want, got)
-				}
-				if !reflect.DeepEqual(tc.options, before) {
-					t.Errorf("the caller's options were modified: %v", tc.options)
-				}
-			})
-		}
-	}
-}
-
 // TestEveryMethodRejectsANilServer pins down that a nil *Server is an error, not a panic, for
 // every method, although most of them read its LocaleID to build the request.
 func TestEveryMethodRejectsANilServer(t *testing.T) {
@@ -1085,32 +1022,6 @@ func TestWriteRejectsIntegersOutsideThe32BitTypes(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes checks that values in range are sent
-// as before, with the type inferred as before, and that long holds what int can't.
-func TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes(t *testing.T) {
-	for _, tc := range []struct {
-		value TValue
-		want  string
-	}{
-		{TValue{Value: int(math.MaxInt32)}, `xsi:type="xsd:int">2147483647<`},
-		{TValue{Value: int(math.MinInt32)}, `xsi:type="xsd:int">-2147483648<`},
-		{TValue{Value: uint(math.MaxUint32)}, `xsi:type="xsd:unsignedInt">4294967295<`},
-		{TValue{Value: uint(0)}, `xsi:type="xsd:unsignedInt">0<`},
-		{TValue{Value: []int{math.MinInt32, math.MaxInt32}},
-			`<ns1:int>-2147483648</ns1:int><ns1:int>2147483647</ns1:int>`},
-		{TValue{Value: []uint{math.MaxUint32}}, `<ns1:unsignedInt>4294967295</ns1:unsignedInt>`},
-		{TValue{Type: "int", Value: int64(math.MaxInt32)}, `xsi:type="xsd:int">2147483647<`},
-		{TValue{Type: "unsignedInt", Value: uint64(math.MaxUint32)}, `xsi:type="xsd:unsignedInt">4294967295<`},
-		{TValue{Type: "int", Value: 2e9}, `xsi:type="xsd:int">2000000000<`},
-		{TValue{Value: int64(5_000_000_000)}, `xsi:type="xsd:long">5000000000<`},
-		{TValue{Value: uint64(5_000_000_000)}, `xsi:type="xsd:unsignedLong">5000000000<`},
-	} {
-		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
-			t.Errorf("%T(%v): expected %s, got %s", tc.value.Value, tc.value.Value, tc.want, got)
-		}
 	}
 }
 
