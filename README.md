@@ -660,10 +660,10 @@ The items the live tests use differ per server and can be set in the environment
 | Variable | Used by |
 |---|---|
 | `OPC_URL` | all live tests (required; the tests are skipped without it) |
-| `OPC_READ_ITEMS` | `TestLiveRead` |
+| `OPC_READ_ITEMS` | `TestLiveRead`, `TestLiveWithoutLocaleID` |
 | `OPC_BROWSE_ITEM` | `TestLiveBrowse` (ItemName of the starting element) |
 | `OPC_PROPERTY_ITEMS` | `TestLiveGetProperties` |
-| `OPC_SUBSCRIBE_ITEMS` | `TestLiveSubscribe` |
+| `OPC_SUBSCRIBE_ITEMS` | `TestLiveSubscribe`, `TestLivePolledRefreshWithoutHoldTime` |
 | `OPC_WRITE_ITEM` | `TestLiveWrite` |
 | `OPC_WRITE_EXPECT_REJECT` | `TestLiveWrite`: `1` if `OPC_WRITE_ITEM` is read-only and the server must reject the write |
 
