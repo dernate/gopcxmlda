@@ -312,7 +312,7 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // Parameters:
 // - ctx (context.Context): The context of the request.
-// - items ([]TItem): The items to write to the server. Without any, an error is returned and nothing is sent. Of each item, ItemPath, ItemName and Value are sent; see TItem. Value.Value must not be nil, even if Value.Type is set, and must be a slice if Value.Type is an ArrayOf* type. An empty Value.Type is inferred; the items are not modified.
+// - items ([]TItem): The items to write to the server. Without any, an error is returned and nothing is sent. Of each item, ItemPath, ItemName, Value and, if set, ValueTypeQualifier are sent; see TItem. Value.Value must not be nil, even if Value.Type is set, and must be a slice if Value.Type is an ArrayOf* type. An empty Value.Type is inferred; the items are not modified.
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
@@ -349,6 +349,10 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // hours is an error, as is a year outside 0 to 9999 unless it is sent as a time.
 // A time.Duration or *time.Duration with the Value.Type "duration" is sent as an xsd:duration,
 // e.g. "PT1H30M".
+//
+// A ValueTypeQualifier other than "date", "time" and "duration", with any prefix or none, is an
+// error naming the item, and nothing is sent. The library sets none by itself, also not for a
+// Value.Type of "date", "time" or "duration", which are sent as they are.
 //
 // Returns:
 // - (TWrite): The write result as a TWrite struct.

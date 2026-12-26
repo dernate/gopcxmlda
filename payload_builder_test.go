@@ -1878,3 +1878,68 @@ func TestWriteRejectsAnInvalidReturnValuesOnReply(t *testing.T) {
 		}
 	}
 }
+
+// TestWriteSendsTheValueTypeQualifier pins down that a qualifier set in a written item is sent
+// (p. 24, section 2.7.1, and p. 86, WSDL: an attribute of ItemValue), in the prefix that the
+// request declares instead of the one a server chose, and that it doesn't change the xsi:type.
+func TestWriteSendsTheValueTypeQualifier(t *testing.T) {
+	s, request := requestServer(t)
+	day := time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		qualifier string
+		value     TValue
+		want      string // empty for no attribute
+		wantType  string
+		wantText  string
+	}{
+		{"xsd:date", TValue{Type: "dateTime", Value: day}, "xsd:date", "dateTime", "2026-09-25T00:00:00Z"},
+		{"ns5:time", TValue{Type: "dateTime", Value: day}, "xsd:time", "dateTime", "2026-09-25T00:00:00Z"},
+		{"duration", TValue{Type: "string", Value: "P1DT2H"}, "xsd:duration", "string", "P1DT2H"},
+		{"\r\n\t s:duration ", TValue{Value: "P1D"}, "xsd:duration", "string", "P1D"},
+		{"xsd:date", TValue{Type: "date", Value: day}, "xsd:date", "date", "2026-09-25Z"},
+		{"", TValue{Type: "dateTime", Value: day}, "", "dateTime", "2026-09-25T00:00:00Z"},
+		// None is invented for the types it is meant for.
+		{"", TValue{Type: "date", Value: day}, "", "date", "2026-09-25Z"},
+	} {
+		crh, cih := "crh1", []string{"h0", "h1"}
+		items := []TItem{{ItemName: "Commissioned", Value: tc.value, ValueTypeQualifier: tc.qualifier}, {ItemName: "Setpoint", Value: TValue{Value: 1}}}
+		if _, err := s.Write(context.Background(), items, &crh, &cih, "ns1", nil); err != nil {
+			t.Errorf("%q: %v", tc.qualifier, err)
+			continue
+		}
+		sent := request(t).Children[1].Children
+		want := map[string]string{"ItemName": "Commissioned", "ClientItemHandle": "h0"}
+		if tc.want != "" {
+			want["ValueTypeQualifier"] = tc.want
+		}
+		if !reflect.DeepEqual(sent[0].Attrs, want) {
+			t.Errorf("%q: expected the attributes %v, got %v", tc.qualifier, want, sent[0].Attrs)
+		}
+		wantType := xml.Name{Space: "http://www.w3.org/2001/XMLSchema", Local: tc.wantType}
+		if value := sent[0].Children[0]; value.Type != wantType || value.Text != tc.wantText {
+			t.Errorf("%q: expected %v %q, got %v %q", tc.qualifier, wantType, tc.wantText, value.Type, value.Text)
+		}
+		if _, ok := sent[1].Attrs["ValueTypeQualifier"]; ok {
+			t.Errorf("%q: sent for the other item, too: %v", tc.qualifier, sent[1].Attrs)
+		}
+	}
+}
+
+// TestWriteRejectsAnUnknownValueTypeQualifier pins down that a qualifier other than the three
+// types the specification names (p. 24, section 2.7.1) is an error naming the item, and nothing
+// is sent.
+func TestWriteRejectsAnUnknownValueTypeQualifier(t *testing.T) {
+	s, ts := newTestServer(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("server contacted despite an unknown qualifier")
+	})
+	defer ts.Close()
+	for _, qualifier := range []string{"xsd:dateTime", "xsd:int", "Date", "xsd:", "xsd: date", "a:b:date", " ", "\u00a0date", "a\x00b"} {
+		crh, cih := "", []string(nil)
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}},
+			{ItemName: "Commissioned", Value: TValue{Value: "P1D"}, ValueTypeQualifier: qualifier}}, &crh, &cih, "", nil)
+		if err == nil || !strings.Contains(err.Error(), "ValueTypeQualifier "+strconv.Quote(qualifier)) ||
+			!strings.Contains(err.Error(), `item 1 ("Commissioned")`) {
+			t.Errorf("%q: expected an error naming the qualifier and the item, got %v", qualifier, err)
+		}
+	}
+}

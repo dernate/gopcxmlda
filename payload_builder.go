@@ -592,11 +592,32 @@ func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
 }
 
 type xmlWriteItem struct {
-	XMLName          xml.Name
-	ItemName         string `xml:"ItemName,attr,omitempty"`
-	ItemPath         string `xml:"ItemPath,attr,omitempty"`
-	ClientItemHandle string `xml:"ClientItemHandle,attr"`
-	Value            xmlWriteValue
+	XMLName            xml.Name
+	ItemName           string `xml:"ItemName,attr,omitempty"`
+	ItemPath           string `xml:"ItemPath,attr,omitempty"`
+	ClientItemHandle   string `xml:"ClientItemHandle,attr"`
+	ValueTypeQualifier string `xml:"ValueTypeQualifier,attr,omitempty"`
+	Value              xmlWriteValue
+}
+
+// writeTypeQualifier returns the ValueTypeQualifier to send for that of an item, empty if it
+// has none. It is a QName, and one read from a response has a prefix the server chose, which
+// the request may not declare: the local name decides, and is sent with the prefix xsd. Only
+// the types that the specification has a qualifier for are known (section 2.7.1).
+func writeTypeQualifier(qualifier string) (string, error) {
+	if qualifier == "" {
+		return "", nil
+	}
+	local := strings.Trim(qualifier, xmlWhitespace)
+	if _, name, found := strings.Cut(local, ":"); found {
+		local = name
+	}
+	switch local {
+	case "date", "time", "duration":
+		return "xsd:" + local, nil
+	}
+	return "", fmt.Errorf("ValueTypeQualifier %q is unknown, must be \"date\", \"time\" or \"duration\" with or without a prefix, or empty",
+		qualifier)
 }
 
 type xmlWriteItemList struct {
@@ -662,11 +683,16 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 
 	writeItems := make([]xmlWriteItem, len(items))
 	for i, item := range items {
+		qualifier, err := writeTypeQualifier(item.ValueTypeQualifier)
+		if err != nil {
+			return "", fmt.Errorf("gopcxmlda: item %d (%q): %w", i, item.ItemName, err)
+		}
 		writeItems[i] = xmlWriteItem{
-			XMLName:          xml.Name{Local: namespace + ":Items"},
-			ItemName:         item.ItemName,
-			ItemPath:         item.ItemPath,
-			ClientItemHandle: (*ClientItemHandles)[i],
+			XMLName:            xml.Name{Local: namespace + ":Items"},
+			ItemName:           item.ItemName,
+			ItemPath:           item.ItemPath,
+			ClientItemHandle:   (*ClientItemHandles)[i],
+			ValueTypeQualifier: qualifier,
 			Value: xmlWriteValue{
 				XMLName:   xml.Name{Local: namespace + ":Value"},
 				Namespace: namespace,

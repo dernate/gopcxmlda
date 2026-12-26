@@ -327,7 +327,15 @@ fmt.Println(writeResponse.ItemResults())
 
 Of each item, `Write` sends `ItemPath`, `ItemName` and `Value`, together with its client
 item handle; set `ItemPath` as well if the server addresses items by path and name.
-`Quality`, `Timestamp` and `ValueTypeQualifier` set in a `TItem` are not sent.
+`Quality` and `Timestamp` set in a `TItem` are not sent.
+
+A `ValueTypeQualifier` that is not empty is sent too. The specification uses it for a `date` or
+`time` transmitted as `dateTime` and a `duration` transmitted as `string` (section 2.7.1), so
+an item read that way can be written back with `Value.Type` and `ValueTypeQualifier` kept. It
+has to be `date`, `time` or `duration`, with any prefix or none, and is sent with the prefix
+`xsd`; anything else is an error, and nothing is sent. A server may have set another one, which
+is meant to be ignored: clear it before you write the item back. The qualifier doesn't change
+the type the value is sent as and isn't checked against it.
 
 By default the server is asked to read the items after the write and to return their values
 (`ReturnValuesOnReply` is sent as true). Set the option `"ReturnValuesOnReply": false` to
@@ -637,7 +645,9 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
 ### What requests can't express
 - `Write` sends a `time.Time` with `Type: "date"` or `"time"`, and a `duration`, with that
   `xsi:type`, not as the `dateTime` or `string` with a `ValueTypeQualifier` that the
-  specification describes (section 2.7.1).
+  specification describes (section 2.7.1). Nothing is converted and no qualifier is added: for
+  that form, set `Type` to `"dateTime"` or `"string"` and `TItem.ValueTypeQualifier` to the
+  intended type yourself, see [Write](#write).
 - `Read` can set `MaxAge` for the list and per item, but no `ReqType` and no list-level
   `ItemPath`. `Subscribe` sets `DeadBand`, `RequestedSamplingRate` and `EnableBuffering`
   per item only, not for the list, and has no `ReqType` or list-level `ItemPath`.

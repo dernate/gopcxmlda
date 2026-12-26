@@ -130,15 +130,16 @@ type TItemList struct {
 //
 //   - Read/Write requests use ItemName, ItemPath and Value (Value.Value/Value.Type on
 //     Write; on Read only ItemName/ItemPath need to be set).
-//   - Write sends nothing else of a TItem: Quality, Timestamp and ValueTypeQualifier
-//     are not sent, and the ClientItemHandle comes from Write's ClientItemHandles.
+//   - Write requests additionally use ValueTypeQualifier, but nothing else of a TItem:
+//     Quality and Timestamp are not sent, and the ClientItemHandle comes from Write's
+//     ClientItemHandles.
 //   - Read requests additionally use MaxAge, which has no effect outside of Read.
 //   - Subscribe requests additionally use RequestedSamplingRate, EnableBuffering and
 //     DeadBand, which have no effect outside of Subscribe.
 //   - Responses (Read/Write/Subscribe/SubscriptionPolledRefresh results) populate
-//     Timestamp, ClientItemHandle, Value, Quality, DiagnosticInfo and Error; MaxAge,
-//     RequestedSamplingRate, EnableBuffering and DeadBand are never set by the server
-//     and stay zero-valued.
+//     Timestamp, ClientItemHandle, Value, Quality, ValueTypeQualifier, DiagnosticInfo and
+//     Error; MaxAge, RequestedSamplingRate, EnableBuffering and DeadBand are never set by
+//     the server and stay zero-valued.
 type TItem struct {
 	Timestamp        time.Time `xml:"Timestamp,attr"`
 	ClientItemHandle string    `xml:"ClientItemHandle,attr"`
@@ -147,10 +148,16 @@ type TItem struct {
 	Quality          TQuality  `xml:"Quality"` // zero if none was sent; with a value and no error that means good, see TQuality
 	ItemPath         string    `xml:"ItemPath,attr"`
 	Error            string    `xml:"ResultID,attr"`
-	// ValueTypeQualifier is set by the server (on responses only) when the value's
-	// intended type differs from the type it is transmitted as. The specification
-	// transmits xsd:date and xsd:time as dateTime and xsd:duration as string, and names
-	// the intended type here, e.g. "xsd:duration" on a Value of type string.
+	// ValueTypeQualifier is set by the server when the value's intended type differs from
+	// the type it is transmitted as. The specification transmits xsd:date and xsd:time as
+	// dateTime and xsd:duration as string, and names the intended type here, e.g.
+	// "xsd:duration" on a Value of type string.
+	//
+	// Write sends it if it is not empty. It then has to be "date", "time" or "duration",
+	// with any prefix or none and optionally surrounded by XML whitespace, and is sent with
+	// the prefix xsd; anything else is an error, and nothing is sent. It does not change
+	// Value or the type that Value is sent as, nor is it checked against them. The other
+	// requests ignore it.
 	ValueTypeQualifier string `xml:"ValueTypeQualifier,attr"`
 	// DiagnosticInfo is the server's verbose, server-specific diagnostic information
 	// about the item, requested with the option "ReturnDiagnosticInfo" (on responses
