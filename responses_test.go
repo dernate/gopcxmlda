@@ -2,6 +2,7 @@ package gopcxmlda
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"html"
 	"net/http"
@@ -935,6 +936,185 @@ func TestEmptyNumberOfFailedPropertyIsNil(t *testing.T) {
 				}
 				if !reflect.ValueOf(response).IsZero() {
 					t.Errorf("expected a zero response, got %+v", response)
+				}
+			})
+		}
+	}
+}
+
+// TestResponsesDecodeEveryField compares the whole response of every operation with a
+// document that has a different value in every element and attribute the specification's
+// WSDL (p. 84 to 94) defines and the response types have a field for. A field that isn't
+// read, or read from the wrong place, looks like something the server didn't send.
+func TestResponsesDecodeEveryField(t *testing.T) {
+	const xsi = ` xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema"` +
+		` xmlns:da="http://opcfoundation.org/webservices/XMLDA/1.0/"`
+	const reply = ` RcvTime="2026-09-25T12:00:00.25Z" ReplyTime="2026-09-25T12:00:01.5Z" ClientRequestHandle="crh7"` +
+		` RevisedLocaleID="de-AT" ServerState="test"`
+	base := TBaseResult{ServerState: "test", RevisedLocaleID: "de-AT", ClientRequestHandle: "crh7",
+		ReceiveTime: time.Date(2026, 9, 25, 12, 0, 0, 250_000_000, time.UTC),
+		ReplyTime:   time.Date(2026, 9, 25, 12, 0, 1, 500_000_000, time.UTC)}
+
+	const itemAttrs = ` ValueTypeQualifier="xsd:duration" ItemPath="Plant/A" ItemName="Runtime" ClientItemHandle="h0"` +
+		` Timestamp="2026-09-25T11:59:59Z" ResultID="da:S_CLAMP"`
+	const itemContent = `<DiagnosticInfo>example diagnostic</DiagnosticInfo><Value xsi:type="xsd:string">PT5M</Value>` +
+		`<Quality QualityField="uncertain" LimitField="high" VendorField="17"/>`
+	item := TItem{ItemPath: "Plant/A", ItemName: "Runtime", ClientItemHandle: "h0", ValueTypeQualifier: "xsd:duration",
+		Timestamp: time.Date(2026, 9, 25, 11, 59, 59, 0, time.UTC), Error: "da:S_CLAMP", DiagnosticInfo: "example diagnostic",
+		Value:   TValue{Type: "string", Namespace: "xsd", Value: "PT5M"},
+		Quality: TQuality{QualityField: "uncertain", LimitField: "high", VendorField: "17"}}
+
+	const errorsElements = `<Errors xsi:type="da:OPCError" ID="da:S_CLAMP"><Text>Clamped</Text></Errors>` +
+		`<Errors ID="da:S_OTHER"><Text>Other</Text></Errors>`
+	errs := OpcErrors{Id: "da:S_CLAMP", Type: "da:OPCError", Text: []string{"Clamped", "Other"},
+		Entries: []OpcError{{ID: "da:S_CLAMP", Text: "Clamped"}, {ID: "da:S_OTHER", Text: "Other"}}}
+
+	const propertyElement = `<Properties Name="da:euType" Description="EU type" ItemPath="Plant/P" ItemName="Runtime.eu"` +
+		` ResultID="da:S_CLAMP" xsi:type="da:ItemProperty"><Value xsi:type="xsd:int">3</Value></Properties>`
+	property := TProperties{Name: "da:euType", Description: "EU type", ItemPath: "Plant/P", ItemName: "Runtime.eu",
+		ResultId: "da:S_CLAMP", Type: "da:ItemProperty", Value: TValue{Type: "int", Namespace: "xsd", Value: 3}}
+
+	ctx := context.Background()
+	request := []TItem{{ItemName: "Runtime", Value: TValue{Value: 1}}}
+	for name, tc := range map[string]struct {
+		body string
+		call func(s *Server, crh *string, cih *[]string) (interface{}, error)
+		want interface{}
+	}{
+		"GetStatus": {`<GetStatusResponse` + xsi + `><GetStatusResult` + reply + `/>` +
+			`<Status StartTime="2026-09-01T00:00:00Z" ProductVersion="2.1"><StatusInfo>fine</StatusInfo>` +
+			`<VendorInfo>Example Vendor</VendorInfo><SupportedLocaleIDs>de-AT</SupportedLocaleIDs>` +
+			`<SupportedInterfaceVersions>XML_DA_Version_1_0</SupportedInterfaceVersions></Status>` +
+			errorsElements + `</GetStatusResponse>`,
+			func(s *Server, crh *string, _ *[]string) (interface{}, error) {
+				r, err := s.GetStatus(ctx, crh, "")
+				return r.Response, err
+			},
+			TGetStatusResponse{Result: base, Errors: errs, Status: TStatus{StartTime: "2026-09-01T00:00:00Z",
+				ProductVersion: "2.1", StatusInfo: "fine", VendorInfo: "Example Vendor", SupportedLocaleIDs: "de-AT",
+				SupportedInterfaceVersions: "XML_DA_Version_1_0", SupportedLocaleIDList: []string{"de-AT"},
+				SupportedInterfaceVersionList: []string{"XML_DA_Version_1_0"}}}},
+		"Read": {`<ReadResponse` + xsi + `><ReadResult` + reply + `/><RItemList><Items` + itemAttrs + `>` + itemContent +
+			`</Items></RItemList>` + errorsElements + `</ReadResponse>`,
+			func(s *Server, crh *string, cih *[]string) (interface{}, error) {
+				r, err := s.Read(ctx, request, crh, cih, "", nil)
+				return r.Response, err
+			},
+			TReadResponseR{Result: base, ItemList: TItemList{Items: []TItem{item}}, Errors: errs}},
+		"Write": {`<WriteResponse` + xsi + `><WriteResult` + reply + `/><RItemList><Items` + itemAttrs + `>` + itemContent +
+			`</Items></RItemList>` + errorsElements + `</WriteResponse>`,
+			func(s *Server, crh *string, cih *[]string) (interface{}, error) {
+				r, err := s.Write(ctx, request, crh, cih, "", nil)
+				return r.Response, err
+			},
+			TWriteResponse{Result: base, ItemList: TItemList{Items: []TItem{item}}, Errors: errs}},
+		"Browse": {`<BrowseResponse` + xsi + ` ContinuationPoint="cp7" MoreElements="1"><BrowseResult` + reply + `/>` +
+			`<Elements Name="Runtime" ItemPath="Plant/A" ItemName="Line.Runtime" IsItem="true" HasChildren="false">` +
+			propertyElement + `</Elements><Elements Name="Pumps" IsItem="false" HasChildren="true"/>` +
+			errorsElements + `</BrowseResponse>`,
+			func(s *Server, crh *string, _ *[]string) (interface{}, error) {
+				r, err := s.Browse(ctx, "", crh, "", TBrowseOptions{})
+				return r.Response, err
+			},
+			TBrowseResponse{MoreElements: "1", ContinuationPoint: "cp7", Result: base, Errors: errs, Elements: []TBrowseElement{
+				{Name: "Runtime", ItemPath: "Plant/A", ItemName: "Line.Runtime", IsItem: true, Properties: []TProperties{property}},
+				{Name: "Pumps", HasChildren: true}}}},
+		"Subscribe": {`<SubscribeResponse` + xsi + ` ServerSubHandle="sub1"><SubscribeResult` + reply + `/>` +
+			`<RItemList RevisedSamplingRate="1000"><Items RevisedSamplingRate="2500"><ItemValue` + itemAttrs + `>` + itemContent +
+			`</ItemValue></Items></RItemList>` + errorsElements + `</SubscribeResponse>`,
+			func(s *Server, crh *string, cih *[]string) (interface{}, error) {
+				r, err := s.Subscribe(ctx, request, crh, cih, "", true, 0, nil)
+				return r.Response, err
+			},
+			TSubscribeResponse{ServerSubHandle: "sub1", Result: base, Errors: errs, ItemList: TItemListS{RevisedSamplingRate: 1000,
+				Items: []TSubscribeItemValue{{RevisedSamplingRate: 2500, ItemValue: item}}}}},
+		"SubscriptionPolledRefresh": {`<SubscriptionPolledRefreshResponse` + xsi + ` DataBufferOverflow="true">` +
+			`<SubscriptionPolledRefreshResult` + reply + `/><RItemList SubscriptionHandle="sub1"><Items` + itemAttrs + `>` +
+			itemContent + `</Items></RItemList>` + errorsElements + `</SubscriptionPolledRefreshResponse>`,
+			func(s *Server, crh *string, _ *[]string) (interface{}, error) {
+				r, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", crh, nil, TServerTime{})
+				return r.Response, err
+			},
+			TResponseSPR{DataBufferOverflow: true, Result: base, Errors: errs,
+				ItemList: TItemListSPR{SubscriptionHandle: "sub1", Items: []TItem{item}}}},
+		"GetProperties": {`<GetPropertiesResponse` + xsi + `><GetPropertiesResult` + reply + `/>` +
+			`<PropertyLists ItemPath="Plant/A" ItemName="Runtime" ResultID="da:S_OTHER" xsi:type="da:PropertyReplyList">` +
+			propertyElement + `</PropertyLists>` + errorsElements + `</GetPropertiesResponse>`,
+			func(s *Server, crh *string, _ *[]string) (interface{}, error) {
+				r, err := s.GetProperties(ctx, request, TPropertyOptions{}, crh, "")
+				return r.Response, err
+			},
+			TGetPropertiesResponse{Result: base, Errors: errs, PropertyList: []TPropertyList{{ItemPath: "Plant/A", ItemName: "Runtime",
+				ResultId: "da:S_OTHER", Type: "da:PropertyReplyList", Properties: []TProperties{property}}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			crh, cih := "", []string(nil)
+			got, err := tc.call(bodyServer(t, tc.body), &crh, &cih)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("expected\n%+v, got\n%+v", tc.want, got)
+			}
+		})
+	}
+
+	// SubscriptionCancel only returns whether it succeeded, but its response type is exported.
+	t.Run("SubscriptionCancel", func(t *testing.T) {
+		var got TSubscriptionCancel
+		doc := soapEnvelope(`<SubscriptionCancelResponse ClientRequestHandle="crh7"/>`)
+		if err := xml.Unmarshal([]byte(doc), &got); err != nil {
+			t.Fatal(err)
+		}
+		if want := (TSubscriptionCancel{Response: TResponseSC{ClientRequestHandle: "crh7"}}); !reflect.DeepEqual(got, want) {
+			t.Errorf("expected %+v, got %+v", want, got)
+		}
+	})
+}
+
+// TestInvalidHandleAndFailedItemAreBothReported checks a refresh whose response has an
+// invalid subscription handle as well as a failed item: the README tells callers to look
+// for both errors with errors.As, and the response is returned along with them.
+func TestInvalidHandleAndFailedItemAreBothReported(t *testing.T) {
+	s := bodyServer(t, `<SubscriptionPolledRefreshResponse>`+
+		`<InvalidServerSubHandles>sub1</InvalidServerSubHandles><InvalidServerSubHandles>sub2</InvalidServerSubHandles>`+
+		`<RItemList><Items ItemName="Power" ResultID="E_FAIL"/></RItemList></SubscriptionPolledRefreshResponse>`)
+	crh := ""
+	r, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", 0, "", &crh, nil, TServerTime{})
+	handles := []string{"sub1", "sub2"}
+	var invalid *InvalidServerSubHandlesError
+	if !errors.As(err, &invalid) || !reflect.DeepEqual(invalid.Handles, handles) {
+		t.Errorf("expected an *InvalidServerSubHandlesError for %q, got: %v", handles, err)
+	}
+	var opcErr *OpcResponseError
+	if !errors.As(err, &opcErr) || opcErr.Id != "E_FAIL" {
+		t.Errorf("expected an *OpcResponseError for E_FAIL, got: %v", err)
+	}
+	if got := r.Response; !reflect.DeepEqual(got.InvalidServerSubHandles, handles) || len(got.ItemList.Items) != 1 {
+		t.Errorf("expected the response along with the error, got %+v", got)
+	}
+}
+
+// TestInvalidResponseTimesDiscardTheResponse checks that a ReplyTime or RcvTime that is no
+// xsd:dateTime (WSDL, p. 84) fails the call, like any other value that can't be decoded, for
+// every operation that returns a ReplyBase: the ReplyTime is what a caller of
+// SubscriptionPolledRefresh computes the next HoldTime from.
+func TestInvalidResponseTimesDiscardTheResponse(t *testing.T) {
+	for _, operation := range responseCalls {
+		if operation.name == "SubscriptionCancel" {
+			continue // its response has no ReplyBase
+		}
+		for _, attr := range []string{"ReplyTime", "RcvTime"} {
+			t.Run(operation.name+"/"+attr, func(t *testing.T) {
+				s := bodyServer(t, `<`+operation.name+`Response><`+operation.name+`Result ServerState="running" `+
+					attr+`="yesterday"/></`+operation.name+`Response>`)
+				crh, cih := "crh1", []string{"h0"}
+				result, err := operation.call(context.Background(), s, &crh, &cih)
+				if err == nil || !strings.Contains(err.Error(), `"yesterday" is not a valid xsd:dateTime`) {
+					t.Errorf("expected an error quoting the time, got: %v", err)
+				}
+				if !reflect.ValueOf(result).IsZero() {
+					t.Errorf("expected a zero result, got %+v", result)
 				}
 			})
 		}

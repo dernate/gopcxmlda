@@ -633,3 +633,83 @@ func TestResultIDIgnoresSurroundingWhitespace(t *testing.T) {
 		}
 	})
 }
+
+// TestErrorsElementFailsEveryOperation checks that an <Errors> element with an error code is
+// enough for an *OpcResponseError, whichever operation it answers, and that the error holds
+// all of it. Only the first element has an xsi:type here.
+func TestErrorsElementFailsEveryOperation(t *testing.T) {
+	want := &OpcResponseError{Id: "ns1:E_FAIL", Type: "ns1:OPCError", Text: []string{"Failed", "Busy"},
+		Errors: []OpcError{{ID: "ns1:E_FAIL", Text: "Failed"}, {ID: "E_BUSY", Text: "Busy"}}}
+	for _, operation := range responseCalls {
+		t.Run(operation.name, func(t *testing.T) {
+			s := bodyServer(t, `<`+operation.name+`Response xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">`+
+				`<Errors ID="ns1:E_FAIL" xsi:type="ns1:OPCError"><Text>Failed</Text></Errors>`+
+				`<Errors ID="E_BUSY"><Text>Busy</Text></Errors></`+operation.name+`Response>`)
+			crh, cih := "crh1", []string{"h0"}
+			_, err := operation.call(context.Background(), s, &crh, &cih)
+			var opcErr *OpcResponseError
+			if !errors.As(err, &opcErr) {
+				t.Fatalf("expected an *OpcResponseError, got: %v", err)
+			}
+			if !reflect.DeepEqual(opcErr, want) {
+				t.Errorf("expected %+v, got %+v", want, opcErr)
+			}
+		})
+	}
+}
+
+// TestFailedPropertyListIsAttributedToItsItem checks the result of a whole property list,
+// whose item is identified by path and name together.
+func TestFailedPropertyListIsAttributedToItsItem(t *testing.T) {
+	s := bodyServer(t, `<GetPropertiesResponse><PropertyLists ItemPath="Line1/" ItemName="Power" ResultID="E_UNKNOWNITEMNAME"/>`+
+		`<PropertyLists ItemPath="Line2/" ItemName="Power"><Properties Name="lowEU" ResultID="E_INVALIDPID"/></PropertyLists>`+
+		`</GetPropertiesResponse>`)
+	crh := ""
+	r, err := s.GetProperties(context.Background(), []TItem{{ItemPath: "Line1/", ItemName: "Power"}, {ItemPath: "Line2/", ItemName: "Power"}},
+		TPropertyOptions{}, &crh, "")
+	want := []ItemResult{
+		{ItemPath: "Line1/", ItemName: "Power", ResultID: "E_UNKNOWNITEMNAME"},
+		{ItemPath: "Line2/", ItemName: "Power", Property: "lowEU", ResultID: "E_INVALIDPID"},
+	}
+	if got := r.ItemResults(); err == nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("expected %+v along with an error, got %+v, %v", want, got, err)
+	}
+}
+
+// TestSeveralTextsOfOneErrorAreJoined pins the text of an <Errors> element with more than
+// one <Text>. The schema allows only one (WSDL, p. 87), so nothing documents this.
+func TestSeveralTextsOfOneErrorAreJoined(t *testing.T) {
+	s := bodyServer(t, `<GetStatusResponse><Errors ID="E_FAIL"><Text>first</Text><Text>second</Text></Errors></GetStatusResponse>`)
+	crh := ""
+	r, _ := s.GetStatus(context.Background(), &crh, "")
+	want := OpcErrors{Id: "E_FAIL", Text: []string{"first", "second"}, Entries: []OpcError{{ID: "E_FAIL", Text: "first\nsecond"}}}
+	if got := r.Response.Errors; !reflect.DeepEqual(got, want) {
+		t.Errorf("expected %+v, got %+v", want, got)
+	}
+}
+
+// TestOpcResponseErrorMessage checks the form that the doc comment of Error describes: the
+// one of earlier versions, then the single errors if there is more than one, then the
+// affected items. The separators are a pin.
+func TestOpcResponseErrorMessage(t *testing.T) {
+	fail, busy := OpcError{ID: "E_FAIL", Text: "Failed"}, OpcError{ID: "E_BUSY", Text: "Busy"}
+	power := ItemResult{ItemPath: "Line1/", ItemName: "Power", ResultID: "E_FAIL", Text: "Failed"}
+	mode := ItemResult{ItemName: "Mode", Property: "lowEU", ResultID: "E_BUSY"}
+	for name, tc := range map[string]struct {
+		err  OpcResponseError
+		want string
+	}{
+		"one error": {OpcResponseError{Id: "E_FAIL", Text: []string{"Failed"}, Type: "t", Errors: []OpcError{fail}},
+			"Id: E_FAIL, Text: [Failed], Type: t"},
+		"two errors": {OpcResponseError{Id: "E_FAIL", Text: []string{"Failed", "Busy"}, Errors: []OpcError{fail, busy}},
+			"Id: E_FAIL, Text: [Failed Busy], Type: ; errors: E_FAIL (Failed), E_BUSY (Busy)"},
+		"one item": {OpcResponseError{Id: "E_FAIL", Items: []ItemResult{power}},
+			"Id: E_FAIL, Text: [], Type: ; items: Line1/Power: E_FAIL (Failed)"},
+		"two items": {OpcResponseError{Id: "E_FAIL", Items: []ItemResult{power, mode}},
+			"Id: E_FAIL, Text: [], Type: ; items: Line1/Power: E_FAIL (Failed), Mode property lowEU: E_BUSY"},
+	} {
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("%s: expected\n%q, got\n%q", name, tc.want, got)
+		}
+	}
+}

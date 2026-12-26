@@ -13,4 +13,24 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
+      # Prints the files that are not formatted, and fails if there are any.
+      - run: |
+          files=$(gofmt -l .)
+          echo "$files"
+          test -z "$files"
+      - run: go vet ./...
+      # Compiles the live tests without running them.
+      - run: go vet -tags live ./...
       - run: go test -race ./...
+      # 32-bit, where int has 32 bits. There is no race detector for it.
+      - run: GOARCH=386 go test ./...
+
+  # The oldest Go version that go.mod allows.
+  GoTestOldest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.22.x
+      - run: go test ./...
