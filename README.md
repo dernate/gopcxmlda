@@ -223,6 +223,9 @@ properties, err := s.GetProperties(context.Background(), items, propertyOptions,
   response beyond either limit is discarded with an error. The size limit doesn't bound the
   memory used: at the default, a hostile response can still demand close to 1 GB. Set a
   lower limit if the process has a memory budget.
+- **Returned items:** a response can't set the fields of a `TItem` that only requests use
+  (`MaxAge`, `RequestedSamplingRate`, `EnableBuffering`, `DeadBand`), so a returned item
+  that you send again carries none that the server chose.
 - **Log entries:** errors are also written to the standard `log`. Each is a single line of
   limited length, in which control characters are shown as escapes such as `\n`; the
   returned error keeps the text as it was sent.

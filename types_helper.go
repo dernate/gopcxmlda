@@ -407,13 +407,19 @@ func decodeBase64Binary(value string) ([]byte, error) {
 }
 
 // UnmarshalXML decodes a TItem, reading its Timestamp attribute as an xsd:dateTime
-// (see xsdDateTime) instead of as strict RFC 3339. All other fields decode as declared
-// on TItem.
+// (see xsdDateTime) instead of as strict RFC 3339. The request-only fields are never set.
+// All other fields decode as declared on TItem.
 func (i *TItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type plainItem TItem // same fields, without this method - avoids infinite recursion
 	aux := struct {
 		*plainItem
 		Timestamp xsdDateTime `xml:"Timestamp,attr"` // shadows plainItem.Timestamp
+
+		// These shadow the request-only fields of plainItem, which encoding/xml would
+		// otherwise fill from elements of the same name. A caller that sends a returned item
+		// in a later request must not send values the server chose. An empty struct takes
+		// any element and keeps nothing of it.
+		RequestedSamplingRate, EnableBuffering, DeadBand, MaxAge struct{}
 	}{plainItem: (*plainItem)(i)}
 	if err := d.DecodeElement(&aux, &start); err != nil {
 		return err
