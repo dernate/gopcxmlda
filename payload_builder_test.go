@@ -499,6 +499,15 @@ func TestWriteWholeFloatAsInteger(t *testing.T) {
 	}
 }
 
+// formattedStruct and errorStruct have a text form of their own, but no String method.
+type formattedStruct struct{ level int }
+
+func (f formattedStruct) Format(state fmt.State, _ rune) { fmt.Fprintf(state, "level %d", f.level) }
+
+type errorStruct struct{ number int }
+
+func (e errorStruct) Error() string { return fmt.Sprintf("alarm %d", e.number) }
+
 // TestWriteForcedTypeAcceptsOtherGoTypes pins down that Write only rejects values which
 // can't be rendered as the declared type at all. It doesn't check that the Go type matches
 // the type: callers rely on that to force one.
@@ -518,6 +527,9 @@ func TestWriteForcedTypeAcceptsOtherGoTypes(t *testing.T) {
 		// Pointers and structs that define their own text form are written in it.
 		{TValue{Type: "decimal", Value: big.NewInt(123)}, `xsi:type="xsd:decimal">123<`},
 		{TValue{Type: "string", Value: &url.URL{Scheme: "http", Host: "example.invalid"}}, `xsi:type="xsd:string">http://example.invalid<`},
+		// So are those with a Format or an Error method only, which fmt prefers as well.
+		{TValue{Type: "string", Value: formattedStruct{7}}, `xsi:type="xsd:string">level 7<`},
+		{TValue{Type: "string", Value: errorStruct{7}}, `xsi:type="xsd:string">alarm 7<`},
 	}
 	for _, tc := range cases {
 		if element, _ := writeAndDecode(t, tc.value); !strings.Contains(element, tc.want) {
@@ -1397,5 +1409,371 @@ func TestWriteFloatsNotForcedToAnIntegerKeepTheirForm(t *testing.T) {
 		if element := writtenValue(t, tc.value); !strings.Contains(element, tc.want) {
 			t.Errorf("%T(%v) as %q: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, element)
 		}
+	}
+}
+
+// requestElement is an element of a request as an XML processor sees it: names resolved to
+// their namespace, xsi:type resolved to the name of a type, and no prefixes left.
+type requestElement struct {
+	Name     xml.Name
+	Type     xml.Name          // xsi:type
+	Attrs    map[string]string // the other attributes, without namespace declarations; nil if none
+	Text     string
+	Children []requestElement
+}
+
+// parseRequest returns the element in the SOAP Body of request, after checking that it is
+// what SOAP 1.1 (section 4) asks for: an Envelope with an optional Header and one Body.
+func parseRequest(t *testing.T, request []byte) requestElement {
+	t.Helper()
+	decoder := xml.NewDecoder(bytes.NewReader(request))
+	var parse func(start xml.StartElement, prefixes map[string]string) requestElement
+	parse = func(start xml.StartElement, outer map[string]string) requestElement {
+		element := requestElement{Name: start.Name}
+		prefixes := map[string]string{}
+		for prefix, space := range outer {
+			prefixes[prefix] = space
+		}
+		typeName := ""
+		for _, attr := range start.Attr {
+			switch {
+			case attr.Name.Space == "xmlns":
+				prefixes[attr.Name.Local] = attr.Value
+			case attr.Name == xml.Name{Local: "xmlns"}:
+				prefixes[""] = attr.Value
+			case attr.Name == xml.Name{Space: "http://www.w3.org/2001/XMLSchema-instance", Local: "type"}:
+				typeName = attr.Value
+			case attr.Name.Space != "":
+				t.Errorf("unexpected attribute %v on <%s>", attr.Name, start.Name.Local)
+			default:
+				if element.Attrs == nil {
+					element.Attrs = map[string]string{}
+				}
+				if _, twice := element.Attrs[attr.Name.Local]; twice {
+					t.Errorf("attribute %s occurs twice on <%s>", attr.Name.Local, start.Name.Local)
+				}
+				element.Attrs[attr.Name.Local] = attr.Value
+			}
+		}
+		if typeName != "" {
+			prefix, local, found := strings.Cut(typeName, ":")
+			if !found {
+				prefix, local = "", prefix
+			}
+			element.Type = xml.Name{Space: prefixes[prefix], Local: local}
+		}
+		for {
+			token, err := decoder.Token()
+			if err != nil {
+				t.Fatalf("%v in: %s", err, request)
+			}
+			switch token := token.(type) {
+			case xml.StartElement:
+				element.Children = append(element.Children, parse(token, prefixes))
+			case xml.CharData:
+				element.Text += string(token)
+			case xml.EndElement:
+				return element
+			}
+		}
+	}
+	// The declaration names the encoding that the Content-Type header names, see
+	// DefaultContentType.
+	token, err := decoder.Token()
+	if declaration, ok := token.(xml.ProcInst); err != nil || !ok || declaration.Target != "xml" ||
+		!strings.Contains(string(declaration.Inst), `encoding="UTF-8"`) {
+		t.Errorf("expected an XML declaration with the encoding UTF-8 (%v) in: %s", err, request)
+	}
+	for ; ; token, err = decoder.Token() {
+		if err != nil {
+			t.Fatalf("no element (%v) in: %s", err, request)
+		}
+		if text, ok := token.(xml.CharData); ok && strings.TrimSpace(string(text)) != "" {
+			t.Errorf("unexpected text %q before the envelope: %s", text, request)
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		const soap = "http://schemas.xmlsoap.org/soap/envelope/"
+		envelope := parse(start, nil)
+		parts := envelope.Children
+		if len(parts) == 2 && parts[0].Name == (xml.Name{Space: soap, Local: "Header"}) && len(parts[0].Children) == 0 {
+			parts = parts[1:]
+		}
+		if envelope.Name != (xml.Name{Space: soap, Local: "Envelope"}) || len(parts) != 1 ||
+			parts[0].Name != (xml.Name{Space: soap, Local: "Body"}) || len(parts[0].Children) != 1 {
+			t.Fatalf("expected one element in the Body of a SOAP 1.1 envelope, got: %s", request)
+		}
+		// Neither has attributes of its own, only namespace declarations, or text.
+		for _, element := range []requestElement{envelope, parts[0]} {
+			if element.Attrs != nil || strings.TrimSpace(element.Text) != "" {
+				t.Errorf("unexpected attributes %v or text %q in <%s> of: %s", element.Attrs, element.Text, element.Name.Local, request)
+			}
+		}
+		if rest, err := decoder.Token(); err != io.EOF {
+			t.Errorf("expected nothing after the envelope, got %v, %v in: %s", rest, err, request)
+		}
+		return parts[0].Children[0]
+	}
+}
+
+// requestServer answers every request with an empty response of the called operation. The
+// returned function parses the last request.
+func requestServer(t *testing.T) (*Server, func(t *testing.T) requestElement) {
+	t.Helper()
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		action := strings.Trim(r.Header.Get("SOAPAction"), `"`)
+		operation := action[strings.LastIndex(action, "/")+1:]
+		_, _ = w.Write([]byte(soapEnvelope("<" + operation + "Response/>")))
+	})
+	t.Cleanup(ts.Close)
+	return s, func(t *testing.T) requestElement {
+		t.Helper()
+		return parseRequest(t, body)
+	}
+}
+
+// TestRequestsCarryEveryArgument compares the whole request of every operation with the
+// elements and attributes that the specification's WSDL (p. 83 to 94) defines for the
+// arguments given, for all of them set and for as few as possible. An attribute under a
+// wrong name, an argument that is dropped or two that are swapped would ask the server for
+// something else than the caller did, and mostly without an error.
+func TestRequestsCarryEveryArgument(t *testing.T) {
+	ctx := context.Background()
+	type attrs = map[string]string
+	opc := func(local string) xml.Name {
+		return xml.Name{Space: "http://opcfoundation.org/webservices/XMLDA/1.0/", Local: local}
+	}
+	xsd := func(local string) xml.Name {
+		return xml.Name{Space: "http://www.w3.org/2001/XMLSchema", Local: local}
+	}
+	options := map[string]interface{}{"ReturnItemTime": true, "ReturnErrorText": false}
+	allOptions := requestElement{Name: opc("Options"), Attrs: attrs{"ReturnItemTime": "true", "ReturnErrorText": "false",
+		"ClientRequestHandle": "crh1", "LocaleID": "de-DE"}}
+	fewOptions := requestElement{Name: opc("Options"), Attrs: attrs{"ClientRequestHandle": "crh1"}}
+	reply := time.Date(2026, 9, 25, 12, 0, 0, 250_000_000, time.UTC)
+
+	cases := []struct {
+		name, localeID string
+		call           func(s *Server, crh *string, cih *[]string) error
+		want           requestElement
+	}{
+		{"GetStatus", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.GetStatus(ctx, crh, "ns1")
+			return err
+		}, requestElement{Name: opc("GetStatus"), Attrs: attrs{"LocaleID": "de-DE", "ClientRequestHandle": "crh1"}}},
+
+		{"Read", "de-DE", func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Read(ctx, []TItem{
+				{ItemName: "Power", ItemPath: "Plant/A", MaxAge: MaxAgeMillis(500)},
+				{ItemName: "Mode"},
+			}, crh, cih, "ns1", map[string]interface{}{"ReturnItemTime": true, "ReturnErrorText": false, "MaxAge": 2000})
+			return err
+		}, requestElement{Name: opc("Read"), Children: []requestElement{allOptions,
+			{Name: opc("ItemList"), Attrs: attrs{"MaxAge": "2000"}, Children: []requestElement{
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Power", "ItemPath": "Plant/A", "ClientItemHandle": "h0", "MaxAge": "500"}},
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Mode", "ClientItemHandle": "h1"}},
+			}}}}},
+		{"Read with little", "", func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Read(ctx, []TItem{{ItemName: "Power"}, {ItemName: "Mode"}}, crh, cih, "", nil)
+			return err
+		}, requestElement{Name: opc("Read"), Children: []requestElement{fewOptions,
+			{Name: opc("ItemList"), Children: []requestElement{
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Power", "ClientItemHandle": "h0"}},
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Mode", "ClientItemHandle": "h1"}},
+			}}}}},
+
+		{"Write", "de-DE", func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Write(ctx, []TItem{
+				{ItemName: "Setpoint", ItemPath: "Plant/A", Value: TValue{Value: 2.5}},
+				{ItemName: "Limits", Value: TValue{Value: []int{1, 2}}},
+			}, crh, cih, "ns1", options)
+			return err
+		}, requestElement{Name: opc("Write"), Attrs: attrs{"ReturnValuesOnReply": "true"}, Children: []requestElement{allOptions,
+			{Name: opc("ItemList"), Children: []requestElement{
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Setpoint", "ItemPath": "Plant/A", "ClientItemHandle": "h0"},
+					Children: []requestElement{{Name: opc("Value"), Type: xsd("double"), Text: "2.5"}}},
+				{Name: opc("Items"), Attrs: attrs{"ItemName": "Limits", "ClientItemHandle": "h1"},
+					Children: []requestElement{{Name: opc("Value"), Type: opc("ArrayOfInt"),
+						Children: []requestElement{{Name: opc("int"), Text: "1"}, {Name: opc("int"), Text: "2"}}}}},
+			}}}}},
+
+		{"Browse", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.Browse(ctx, "Plant/A", crh, "ns1", TBrowseOptions{
+				ItemName: "Pumps", ClientRequestHandle: "ignored", ContinuationPoint: "cp7", MaxElementsReturned: 50,
+				BrowseFilter: "branch", ElementNameFilter: "P*", VendorFilter: "v1",
+				ReturnAllProperties: true, ReturnPropertyValues: true, ReturnErrorText: true})
+			return err
+		}, requestElement{Name: opc("Browse"), Attrs: attrs{"LocaleID": "de-DE", "ClientRequestHandle": "crh1",
+			"ItemPath": "Plant/A", "ItemName": "Pumps", "ContinuationPoint": "cp7", "MaxElementsReturned": "50",
+			"BrowseFilter": "branch", "ElementNameFilter": "P*", "VendorFilter": "v1",
+			"ReturnAllProperties": "true", "ReturnPropertyValues": "true", "ReturnErrorText": "true"}}},
+		// The specification doesn't ask for the empty and default attributes; that they are
+		// sent at all is a pin of the present behaviour.
+		{"Browse with little", "", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.Browse(ctx, "", crh, "", TBrowseOptions{})
+			return err
+		}, requestElement{Name: opc("Browse"), Attrs: attrs{"ClientRequestHandle": "crh1",
+			"ItemPath": "", "ItemName": "", "ContinuationPoint": "", "MaxElementsReturned": "0",
+			"ElementNameFilter": "", "VendorFilter": "",
+			"ReturnAllProperties": "false", "ReturnPropertyValues": "false", "ReturnErrorText": "false"}}},
+
+		// The xsi:type of the list and its items, which the schema allows but doesn't need, and
+		// the empty ItemPath of the list are pins as well.
+		{"Subscribe", "de-DE", func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Subscribe(ctx, []TItem{
+				{ItemName: "Power", ItemPath: "Plant/A", DeadBand: 2.5, RequestedSamplingRate: 1500, EnableBuffering: true},
+				{ItemName: "Mode"},
+			}, crh, cih, "ns1", true, 5000, options)
+			return err
+		}, requestElement{Name: opc("Subscribe"), Attrs: attrs{"ReturnValuesOnReply": "true", "SubscriptionPingRate": "5000"},
+			Children: []requestElement{allOptions,
+				{Name: opc("ItemList"), Type: opc("SubscribeRequestItemList"), Attrs: attrs{"ItemPath": ""}, Children: []requestElement{
+					{Name: opc("Items"), Type: opc("SubscribeRequestItem"), Attrs: attrs{"ItemName": "Power", "ItemPath": "Plant/A",
+						"ClientItemHandle": "h0", "Deadband": "2.5", "RequestedSamplingRate": "1500", "EnableBuffering": "true"}},
+					{Name: opc("Items"), Type: opc("SubscribeRequestItem"), Attrs: attrs{"ItemName": "Mode",
+						"ClientItemHandle": "h1", "Deadband": "0", "RequestedSamplingRate": "0", "EnableBuffering": "false"}},
+				}}}}},
+		{"Subscribe with little", "", func(s *Server, crh *string, cih *[]string) error {
+			*cih = []string{"h0"}
+			_, err := s.Subscribe(ctx, []TItem{{ItemName: "Power"}}, crh, cih, "", false, 0, nil)
+			return err
+		}, requestElement{Name: opc("Subscribe"), Attrs: attrs{"ReturnValuesOnReply": "false", "SubscriptionPingRate": "0"},
+			Children: []requestElement{fewOptions,
+				{Name: opc("ItemList"), Type: opc("SubscribeRequestItemList"), Attrs: attrs{"ItemPath": ""}, Children: []requestElement{
+					{Name: opc("Items"), Type: opc("SubscribeRequestItem"), Attrs: attrs{"ItemName": "Power",
+						"ClientItemHandle": "h0", "Deadband": "0", "RequestedSamplingRate": "0", "EnableBuffering": "false"}},
+				}}}}},
+
+		{"SubscriptionPolledRefresh", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 1000, "ns1", crh, options, TServerTime{ServerTime: reply})
+			return err
+		}, requestElement{Name: opc("SubscriptionPolledRefresh"),
+			Attrs:    attrs{"HoldTime": "2026-09-25T12:00:01.25Z", "WaitTime": "500", "ReturnAllItems": "false"},
+			Children: []requestElement{allOptions, {Name: opc("ServerSubHandles"), Text: "sub1"}}}},
+
+		{"SubscriptionCancel", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.SubscriptionCancel(ctx, "sub1", "ns1", crh)
+			return err
+		}, requestElement{Name: opc("SubscriptionCancel"), Attrs: attrs{"ServerSubHandle": "sub1", "ClientRequestHandle": "crh1"}}},
+
+		{"GetProperties", "de-DE", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.GetProperties(ctx, []TItem{{ItemName: "Power", ItemPath: "Plant/A"}, {ItemName: "Mode"}}, TPropertyOptions{
+				ReturnAllProperties: true, PropertyNames: []string{"accessRights", "euType"},
+				ReturnPropertyValues: true, ReturnErrorText: true}, crh, "ns1")
+			return err
+		}, requestElement{Name: opc("GetProperties"), Attrs: attrs{"LocaleID": "de-DE", "ClientRequestHandle": "crh1",
+			"ReturnAllProperties": "true", "ReturnPropertyValues": "true", "ReturnErrorText": "true"},
+			Children: []requestElement{
+				{Name: opc("ItemIDs"), Attrs: attrs{"ItemName": "Power", "ItemPath": "Plant/A"}},
+				{Name: opc("ItemIDs"), Attrs: attrs{"ItemName": "Mode", "ItemPath": ""}}, // the empty one is a pin
+				{Name: opc("PropertyNames"), Text: "accessRights"},
+				{Name: opc("PropertyNames"), Text: "euType"},
+			}}},
+		{"GetProperties with little", "", func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.GetProperties(ctx, nil, TPropertyOptions{}, crh, "")
+			return err
+		}, requestElement{Name: opc("GetProperties"), Attrs: attrs{"ClientRequestHandle": "crh1",
+			"ReturnAllProperties": "false", "ReturnPropertyValues": "false", "ReturnErrorText": "false"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, request := requestServer(t)
+			s.LocaleID = tc.localeID
+			crh, cih := "crh1", []string{"h0", "h1"}
+			if err := tc.call(s, &crh, &cih); err != nil {
+				t.Fatal(err)
+			}
+			if got := request(t); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("expected the request\n%+v, got\n%+v", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestBrowseAndGetPropertiesSendEachFlagAlone checks the boolean attributes of both
+// requests one at a time, as only that tells them apart (WSDL, p. 93 and 94).
+func TestBrowseAndGetPropertiesSendEachFlagAlone(t *testing.T) {
+	flags := []string{"ReturnAllProperties", "ReturnPropertyValues", "ReturnErrorText"}
+	for i, flag := range flags {
+		check := func(t *testing.T, got requestElement) {
+			t.Helper()
+			for _, name := range flags {
+				if want := strconv.FormatBool(name == flag); got.Attrs[name] != want {
+					t.Errorf("only %s is set: expected %s=%q, got %q", flag, name, want, got.Attrs[name])
+				}
+			}
+		}
+		t.Run("Browse "+flag, func(t *testing.T) {
+			s, request := requestServer(t)
+			crh := ""
+			if _, err := s.Browse(context.Background(), "", &crh, "", TBrowseOptions{
+				ReturnAllProperties: i == 0, ReturnPropertyValues: i == 1, ReturnErrorText: i == 2}); err != nil {
+				t.Fatal(err)
+			}
+			check(t, request(t))
+		})
+		t.Run("GetProperties "+flag, func(t *testing.T) {
+			s, request := requestServer(t)
+			crh := ""
+			if _, err := s.GetProperties(context.Background(), nil, TPropertyOptions{
+				ReturnAllProperties: i == 0, ReturnPropertyValues: i == 1, ReturnErrorText: i == 2}, &crh, ""); err != nil {
+				t.Fatal(err)
+			}
+			check(t, request(t))
+		})
+	}
+}
+
+// TestRequestsWithEmptyNames pins which empty texts are sent as an empty attribute and which
+// are left out. Both are valid, as the attributes are optional (WSDL, p. 85 to 94), and
+// nothing documents the difference except for the ItemPath, see TestWriteSendsItemPath. An
+// item addressed by its path alone therefore has no ItemName.
+func TestRequestsWithEmptyNames(t *testing.T) {
+	ctx := context.Background()
+	items := []TItem{{ItemPath: "Plant/A", Value: TValue{Value: 1}}}
+	itemOf := func(request requestElement) requestElement { return request.Children[1].Children[0] }
+	for name, tc := range map[string]struct {
+		call func(s *Server, crh *string, cih *[]string) error
+		of   func(request requestElement) requestElement
+		want map[string]string
+	}{
+		"Read": {func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Read(ctx, items, crh, cih, "", nil)
+			return err
+		}, itemOf, map[string]string{"ItemPath": "Plant/A", "ClientItemHandle": ""}},
+		"Write": {func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Write(ctx, items, crh, cih, "", nil)
+			return err
+		}, itemOf, map[string]string{"ItemPath": "Plant/A", "ClientItemHandle": ""}},
+		"Subscribe": {func(s *Server, crh *string, cih *[]string) error {
+			_, err := s.Subscribe(ctx, items, crh, cih, "", false, 0, nil)
+			return err
+		}, itemOf, map[string]string{"ItemPath": "Plant/A", "ClientItemHandle": "",
+			"Deadband": "0", "RequestedSamplingRate": "0", "EnableBuffering": "false"}},
+		"GetProperties": {func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, crh, "")
+			return err
+		}, func(request requestElement) requestElement { return request.Children[0] },
+			map[string]string{"ItemPath": "Plant/A", "ItemName": ""}},
+		"SubscriptionCancel": {func(s *Server, crh *string, _ *[]string) error {
+			_, err := s.SubscriptionCancel(ctx, "", "", crh)
+			return err
+		}, func(request requestElement) requestElement { return request },
+			map[string]string{"ServerSubHandle": "", "ClientRequestHandle": "crh1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, request := requestServer(t)
+			crh, cih := "crh1", []string{""}
+			if err := tc.call(s, &crh, &cih); err != nil {
+				t.Fatal(err)
+			}
+			if got := tc.of(request(t)).Attrs; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("expected the attributes %v, got %v", tc.want, got)
+			}
+		})
 	}
 }
