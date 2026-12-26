@@ -467,7 +467,10 @@ type TPropertyOptions struct {
 	ReturnAllProperties bool
 	// PropertyNames are the names of the properties to return, ignored if
 	// ReturnAllProperties is set. Give standard property names unprefixed, e.g.
-	// "accessRights" or "euType".
+	// "accessRights" or "euType". A prefix only resolves if the request declares it (the
+	// namespace argument, xsd, xsi), so a vendor property can't be asked for by name, only
+	// with ReturnAllProperties, and a Name that the server returned with a prefix of its own
+	// can't be passed back as it is.
 	PropertyNames        []string
 	ReturnPropertyValues bool
 	ReturnErrorText      bool

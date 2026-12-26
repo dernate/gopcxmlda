@@ -415,6 +415,10 @@ if err != nil {
 }
 ```
 
+Client item handles that you supply must be unique: a refresh usually returns only some of
+the items, and the handle is what identifies them (section 3.5.1). The library does not check
+this; the handles it generates are unique.
+
 Each item's `DeadBand`, `RequestedSamplingRate` and `EnableBuffering` are always sent, so a
 `RequestedSamplingRate` left at 0 requests the fastest practical rate, not the server's
 default. If the server rejects an item, `err` is an `*OpcResponseError` (see
@@ -567,6 +571,8 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
 - A `dateTime`, `date` or `time` without a zone is taken as UTC. A `date` is its midnight,
   a `time` is on January 1st of year 0. A zone other than `Z` or an offset from `-14:00`
   to `+14:00`, the range of XML Schema, is an error.
+- A `dateTime` or `date` with a year above 9999 or a negative year can't be read, because
+  Go's time parsing does not take it, and discards the whole response.
 - Some forms XML Schema does not allow are accepted. `float`, `double` and `decimal` take
   digit separators (`1_000`), hexadecimal floats (`0x1p4`) and `Infinity`, `inf` and `nan`
   in any letter case; `decimal` also takes exponents, `INF` and `NaN`, so it can be an
@@ -621,12 +627,23 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
   (`ReturnAllProperties`); use `GetProperties` for that. `MoreElements` of its response is
   the string as sent, e.g. `"true"` or `"1"`; it may be set without a `ContinuationPoint`, see
   [Browse](#browse).
+- `GetProperties` sends each of its `PropertyNames` as a `QName` whose default namespace is
+  that of OPC XML-DA, so an unprefixed name is a standard property. A prefix only resolves if
+  the request declares it (the `namespace` argument, `xsd`, `xsi`). A vendor property, which
+  "must be qualified with a vendor-specific namespace" (section 3.1.10), can therefore not be
+  asked for by name, only with `ReturnAllProperties`, and a `Name` returned with a prefix of
+  the server's own can't be passed back as it is.
+- `Write` sends the text of a `QName` value as given, so its prefix has to be one the request
+  declares (`xsd`, `xsi` or the `namespace` argument). A `QName` read with a prefix that the
+  server chose can't be written back unchanged, as "QNames are equal only if the name and the
+  namespace are equal" (section 2.7.1).
 
 ### Responses, HTTP and logging
 - A `RevisedSamplingRate` of 0 in a `Subscribe` response can also mean that the server sent
   none.
 - `SoapFaultError.Detail` is only the text directly inside `<detail>`. Child elements are
   dropped with their text, so a detail made of elements alone leaves it empty or blank.
+  The `<faultactor>` of a fault is not returned.
 - The errors the methods return are also written to the standard `log` package, including
   item names and server texts, with control characters masked and up to a limited length
   (see [Security](#security)). There is no switch for this library alone.

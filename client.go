@@ -401,6 +401,10 @@ func (s *Server) Write(ctx context.Context, items []TItem, ClientRequestHandle *
 // - subscriptionPingRate: The requested SubscriptionPingRate in milliseconds: how long the server should wait for a sign of life from the client before it may drop the subscription. 0 leaves it to the server.
 // - options: A map of request options, see Read. Server.LocaleID is sent along unless the map has a "LocaleID" of its own.
 //
+// ClientItemHandles that you supply must be unique: a refresh usually returns only some of
+// the items, and the handle is what identifies them (section 3.5.1). The library does not
+// check this; the handles it generates are unique.
+//
 // Each item's Deadband, RequestedSamplingRate (in milliseconds) and EnableBuffering are
 // always sent. A RequestedSamplingRate left at 0 therefore requests the fastest
 // practical rate, not the server's default rate.
