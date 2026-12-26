@@ -729,24 +729,21 @@ func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace str
 // milliseconds after the server time, or after the client time if UseClientTime is set.
 // It keeps fractional seconds, as the server waits for this absolute time. Without
 // UseClientTime and with a zero server time there is nothing to compute it from: the
-// result is empty, and the request carries no HoldTime.
+// result is empty, and the request carries no HoldTime. A HoldTime that an xsd:dateTime can't
+// express is an error, see formatXsdTime.
 func calcHoldTime(subscriptionPingRate uint, ServerTime TServerTime) (string, error) {
+	start := ServerTime.ServerTime
 	if ServerTime.UseClientTime {
-		now := time.Now()
-		next := now.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-		holdTime, err := formatXsdTime("dateTime", next)
-		if err != nil {
-			return "", fmt.Errorf("gopcxmlda: HoldTime: %w", err)
-		}
-		return holdTime, nil
-	}
-	if ServerTime.ServerTime.IsZero() {
+		start = time.Now()
+	} else if start.IsZero() {
 		return "", nil
 	}
-	next := ServerTime.ServerTime.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-	holdTime, err := formatXsdTime("dateTime", next)
+	// Seconds and nanoseconds apart, as a time.Duration overflows after about 292 years.
+	seconds, milliseconds := uint64(subscriptionPingRate)/1000, int64(subscriptionPingRate%1000)
+	next := time.Unix(start.Unix()+int64(seconds), int64(start.Nanosecond())+milliseconds*int64(time.Millisecond))
+	holdTime, err := formatXsdTime("dateTime", next.In(start.Location()))
 	if err != nil {
-		return "", fmt.Errorf("gopcxmlda: HoldTime: %w", err)
+		return "", fmt.Errorf("gopcxmlda: HoldTime, %d ms after the time given: %w", subscriptionPingRate, err)
 	}
 	return holdTime, nil
 }

@@ -3,9 +3,11 @@ package gopcxmlda
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"math"
 	"math/big"
 	"net"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -340,4 +342,56 @@ func TestWriteDepthIsTheOneThatCanBeRead(t *testing.T) {
 		siblings[i] = []interface{}{7}
 	}
 	r.checkRead(t, []TValue{{Type: "ArrayOfAnyType", Value: siblings}}, []TValue{{Type: "ArrayOfAnyType", Value: siblings}})
+}
+
+// TestHoldTimeOutsideTheYearsIsAnError pins down that a hold offset whose HoldTime a dateTime
+// can't express is an error, and that every other one is added without an overflow: 300 years
+// are more than a time.Duration holds.
+func TestHoldTimeOutsideTheYearsIsAnError(t *testing.T) {
+	var request []byte // nil if there was none
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		request, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope(`<SubscriptionPolledRefreshResponse/>`)))
+	})
+	defer ts.Close()
+	refresh := func(holdOffset uint, serverTime TServerTime) (string, error) {
+		request = nil
+		_, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", holdOffset, "ns1", new(string), nil, serverTime)
+		_, rest, _ := strings.Cut(string(request), `HoldTime="`)
+		holdTime, _, _ := strings.Cut(rest, `"`)
+		return holdTime, err
+	}
+	serverTime := TServerTime{ServerTime: time.Date(2026, 9, 25, 12, 0, 0, 750_000_000, zoneOf(1, 0, 0))}
+	tooLarge := []uint{math.MaxUint}
+	if math.MaxUint > math.MaxUint32 {
+		// Variables, so that the conversions to uint compile on 32-bit platforms.
+		end := time.Date(9999, 12, 31, 23, 59, 59, 999_000_000, zoneOf(1, 0, 0))
+		last := (end.Unix()-serverTime.ServerTime.Unix())*1000 + 249
+		millisecondsIn300Years := time.Date(2326, 9, 25, 12, 0, 0, 0, time.UTC).Unix()*1000 -
+			time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC).Unix()*1000
+		overflow := uint64(math.MaxUint64)
+		for holdOffset, want := range map[uint]string{
+			uint(last):                   "9999-12-31T23:59:59.999+01:00",
+			uint(millisecondsIn300Years): "2326-09-25T12:00:00.75+01:00",
+		} {
+			if got, err := refresh(holdOffset, serverTime); err != nil || got != want {
+				t.Errorf("%d ms: expected HoldTime %s, got %q, %v", holdOffset, want, got, err)
+			}
+		}
+		tooLarge = append(tooLarge, uint(last)+1, uint(overflow/1000), uint(overflow/2))
+	} else {
+		// 50 days, all a uint holds here, only matter at the end of the last year.
+		serverTime.ServerTime = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+	}
+	for _, holdOffset := range tooLarge {
+		got, err := refresh(holdOffset, serverTime)
+		if err == nil || !strings.Contains(err.Error(), "HoldTime") || request != nil {
+			t.Errorf("%d ms: expected an error naming the HoldTime and no request, got %q, %v", holdOffset, got, err)
+		}
+	}
+	if math.MaxUint > math.MaxUint32 {
+		if got, err := refresh(math.MaxUint, TServerTime{UseClientTime: true}); err == nil || request != nil {
+			t.Errorf("expected an error with the client's clock too, got %q", got)
+		}
+	}
 }

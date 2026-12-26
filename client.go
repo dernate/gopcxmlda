@@ -500,7 +500,7 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // when the Client is created, or the Timeout of a Client you supplied; a deadline of ctx
 // applies too.
 //
-// A HoldTime outside the years 0 to 9999, or a ServerTime with a zone offset beyond 14 hours,
+// A HoldTime outside the years 0 to 9999, e.g. because of a huge hold offset, or a ServerTime with a zone offset beyond 14 hours,
 // is an error, and nothing is sent.
 //
 // With the zero TServerTime{} the request has no HoldTime, and the server then ignores the
