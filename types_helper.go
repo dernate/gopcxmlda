@@ -13,6 +13,12 @@ import (
 // defined in.
 const xsiNamespace = "http://www.w3.org/2001/XMLSchema-instance"
 
+// maxValueDepth is the number of levels a value may nest: a <Value> is the first level,
+// the elements of an ArrayOfAnyType are one level below it. Real OPC values nest one or
+// two. Decoding recurses once per level, so without a limit a response could overflow
+// the goroutine stack - a fatal error that no caller can recover from.
+const maxValueDepth = 64
+
 // findTypeAttr locates the xsi:type attribute among attrs by name, rather than
 // assuming it is always the first attribute on the element. Attribute order is not
 // semantically significant in XML, so relying on positional order (e.g. attrs[0])
@@ -58,13 +64,22 @@ func isNilElement(attrs []xml.Attr) bool {
 	return value == "true" || value == "1"
 }
 
-// UnmarshalXML Helper function to unmarshal XML into a TValue struct.
+// UnmarshalXML Helper function to unmarshal XML into a TValue struct. A value that nests
+// more than 64 levels deep is an error.
+func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	return v.unmarshalAtDepth(d, start, 1)
+}
+
+// unmarshalAtDepth decodes a value at the given nesting level, see maxValueDepth.
 // The tipping point for this function is the switch statement that handles
 // either single or array values.
 // Array values are handled by the decodeArrayOf function, whereas single values
 // are handled by the switch statement that handles the different types.
 // A null value (xsi:nil="true") is not decoded at all: Value stays nil.
-func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+func (v *TValue) unmarshalAtDepth(d *xml.Decoder, start xml.StartElement, depth int) error {
+	if depth > maxValueDepth {
+		return fmt.Errorf("gopcxmlda: value nests more than %d levels deep", maxValueDepth)
+	}
 	isNil := isNilElement(start.Attr)
 	typeAttr := findTypeAttr(start.Attr)
 	if typeAttr == nil {
@@ -192,7 +207,7 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 		case "ArrayOfString", "ArrayOfBoolean", "ArrayOfDateTime", "ArrayOfLong", "ArrayOfInt", "ArrayOfUnsignedLong", "ArrayOfUnsignedInt", "ArrayOfShort", "ArrayOfByte", "ArrayOfUnsignedShort", "ArrayOfUnsignedByte", "ArrayOfFloat", "ArrayOfDouble", "ArrayOfDecimal":
 			return v.decodeArrayOf(d, &start)
 		case "ArrayOfAnyType":
-			return v.decodeArrayOfAnyType(d, &start)
+			return v.decodeArrayOfAnyType(d, &start, depth)
 		default:
 			return fmt.Errorf("unknown type: %s", v.Type)
 		}
@@ -336,7 +351,8 @@ func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 // Each element is decoded like a <Value> of its own, so Value becomes a []interface{}
 // holding the elements' decoded values - a nested array as a nested []interface{}, a
 // null element (xsi:nil="true") as nil.
-func (v *TValue) decodeArrayOfAnyType(d *xml.Decoder, start *xml.StartElement) error {
+// depth is the array's own nesting level, see maxValueDepth.
+func (v *TValue) decodeArrayOfAnyType(d *xml.Decoder, start *xml.StartElement, depth int) error {
 	var values []interface{}
 	for {
 		t, err := d.Token()
@@ -346,7 +362,7 @@ func (v *TValue) decodeArrayOfAnyType(d *xml.Decoder, start *xml.StartElement) e
 		switch se := t.(type) {
 		case xml.StartElement:
 			var elem TValue
-			if err := elem.UnmarshalXML(d, se); err != nil {
+			if err := elem.unmarshalAtDepth(d, se, depth+1); err != nil {
 				return err
 			}
 			values = append(values, elem.Value)
@@ -425,7 +441,7 @@ func decodeBase64Binary(value string) ([]byte, error) {
 
 // UnmarshalXML decodes a TItem, reading its Timestamp attribute as an xsd:dateTime
 // (see xsdDateTime) instead of as strict RFC 3339. All other fields decode as declared
-// on TItem.
+// on TItem; the request-only fields are declared xml:"-" and therefore never set.
 func (i *TItem) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	type plainItem TItem // same fields, without this method - avoids infinite recursion
 	aux := struct {

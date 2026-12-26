@@ -66,6 +66,44 @@ If a server insists on a different media type, override it per server:
 s.ContentType = "application/soap+xml" // the value sent by versions before v1.3.0
 ```
 
+### Redirects
+Redirects are not followed: if the server answers with one, the call returns an error that
+names the target, so that you can set `Url` to it (e.g. from `http` to `https`). If you set
+`Server.Client` yourself, it is used as it is. The default of `net/http` follows redirects:
+on 307 and 308 it sends the whole request to the new address, on 301, 302 and 303 only a
+`GET` without a body, so that a `Write` is not executed but can still look answered. Set
+`CheckRedirect` to prevent that:
+
+```go
+s.Client = &http.Client{
+    Timeout: 10 * time.Second,
+    CheckRedirect: func(*http.Request, []*http.Request) error {
+        return http.ErrUseLastResponse
+    },
+}
+```
+
+Only 301, 302, 303, 307 and 308 count as redirects. Any other 3xx status (300, 304, 305,
+306, ...) is treated like every status other than 200: the call returns an error, along
+with whatever the body decodes to.
+
+### Response size
+A response may have at most 8 MiB (`gopcxmlda.DefaultMaxResponseBytes`), counted after
+decompression. A larger one is an error, and nothing of it is decoded. Set
+`Server.MaxResponseBytes` to change the limit, e.g. for very large `Browse` results. To
+detect the error, use `errors.As` with an `*http.MaxBytesError`.
+
+The limit bounds the bytes read, not the memory used, which is a multiple of the response
+size. Rough factors, measured with responses of 1 to 4 MiB:
+
+| Response | Peak while decoding | Decoded result |
+|---|---|---|
+| ordinary `Read` | 5 times | 2 times |
+| made of empty `<Items/>` elements (the worst found) | 75 to 100 times | 30 times |
+
+So at the default limit a hostile response can still demand close to 1 GB. If the process
+has to stay within a memory budget, set `MaxResponseBytes` to about a hundredth of it.
+
 ### GetStatus
 ```go
 var clientRequestHandle string
@@ -350,6 +388,27 @@ produces no error, so check `ItemResults()` of the response.
 
 A lost subscription shows up as `*InvalidServerSubHandlesError` or as a SOAP fault with
 `E_NOSUBSCRIPTION`.
+
+## Security
+- **Transport:** requests are sent to `Server.Url` as it is. Over plain `http`, anyone on
+  the network path can read and alter requests and responses, including written values.
+  Use `https` where the server offers it.
+- **Redirects:** the HTTP client that the library creates doesn't follow them, see
+  [Redirects](#redirects).
+- **Responses:** limited in size (`Server.MaxResponseBytes`, see
+  [Response size](#response-size)), and a value may nest at most 64 levels deep. A
+  response beyond either limit is discarded with an error. The size limit doesn't bound the
+  memory used: at the default, a hostile response can still demand close to 1 GB. Set a
+  lower limit if the process has a memory budget.
+- **Returned items:** a response can't set the fields of a `TItem` that only requests use
+  (`MaxAge`, `RequestedSamplingRate`, `EnableBuffering`, `DeadBand`), so a returned item
+  that you send again carries none that the server chose.
+- **Log entries:** errors are also written to the standard `log`. Each is a single line of
+  limited length, in which control characters are shown as escapes such as `\n`. The text
+  of the returned error contains them unescaped.
+- **Your own `Server.Client`:** it brings its own redirect policy, TLS configuration and
+  timeouts. The library changes none of them, and `Server.Timeout` has no effect on it.
+  The limits on responses still apply.
 
 ## Testing
 
