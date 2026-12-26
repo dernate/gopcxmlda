@@ -162,6 +162,10 @@ for {
 }
 ```
 
+`Browse` returns an error without contacting the server if `BrowseFilter` is not `"all"`,
+`"branch"`, `"item"` (case-sensitive) or empty, which leaves it to the server's default,
+`"all"`, or if `MaxElementsReturned` exceeds `math.MaxInt32`.
+
 ### Read
 ```go
 items := []gopcxmlda.TItem{

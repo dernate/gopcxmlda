@@ -258,6 +258,11 @@ type xmlBrowseRequest struct {
 }
 
 func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string, namespace string, options TBrowseOptions) (string, error) {
+	// MaxElementsReturned is an xs:int.
+	if int64(options.MaxElementsReturned) > math.MaxInt32 {
+		return "", fmt.Errorf("gopcxmlda: MaxElementsReturned %d is out of range, must be at most %d",
+			options.MaxElementsReturned, math.MaxInt32)
+	}
 	body := xmlBrowseRequest{
 		XMLName:              xml.Name{Local: namespace + ":Browse"},
 		LocaleID:             s.localeID(),
@@ -273,7 +278,17 @@ func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string,
 		ReturnPropertyValues: options.ReturnPropertyValues,
 		ReturnErrorText:      options.ReturnErrorText,
 	}
-	return marshalPayload(namespace, body)
+	payload, err := marshalPayload(namespace, body)
+	if err != nil {
+		return "", err
+	}
+	// Only now, so that text XML can't carry is reported as such.
+	switch options.BrowseFilter {
+	case "", "all", "branch", "item":
+		return payload, nil
+	}
+	return "", fmt.Errorf("gopcxmlda: BrowseFilter %q is unknown, must be \"all\", \"branch\", \"item\" or empty",
+		options.BrowseFilter)
 }
 
 // arrayElementTypes maps the array types of the specification's WSDL to the name of their

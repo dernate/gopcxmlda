@@ -555,6 +555,42 @@ func TestBuildBrowsePayloadOmitsEmptyBrowseFilter(t *testing.T) {
 	}
 }
 
+// TestBrowseRejectsAnUnknownBrowseFilter pins down that only the values of the enumeration
+// browseFilter (p. 92/93, WSDL), which are case-sensitive, are sent.
+func TestBrowseRejectsAnUnknownBrowseFilter(t *testing.T) {
+	crh := "crh1"
+	for _, filter := range []string{"Branch", "ALL", "items", " item", " ", "all,item"} {
+		_, err := buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{BrowseFilter: filter})
+		if err == nil || !strings.Contains(err.Error(), "BrowseFilter "+strconv.Quote(filter)) {
+			t.Errorf("%q: expected an error naming the BrowseFilter, got %v", filter, err)
+		}
+	}
+	for _, filter := range []string{"all", "branch", "item"} {
+		payload, err := buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{BrowseFilter: filter})
+		if err != nil || !strings.Contains(payload, `BrowseFilter="`+filter+`"`) {
+			t.Errorf("%q: expected it to be sent, got %v, %s", filter, err, payload)
+		}
+	}
+}
+
+// TestBrowseChecksTheRangeOfMaxElementsReturned pins down that MaxElementsReturned, an
+// xs:int (p. 92, WSDL), is limited to math.MaxInt32.
+func TestBrowseChecksTheRangeOfMaxElementsReturned(t *testing.T) {
+	crh := "crh1"
+	payload, err := buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: math.MaxInt32})
+	if err != nil || !strings.Contains(payload, `MaxElementsReturned="2147483647"`) {
+		t.Errorf("expected math.MaxInt32 to be sent, got %v, %s", err, payload)
+	}
+	if strconv.IntSize == 32 {
+		t.Skip("an int can't exceed math.MaxInt32")
+	}
+	above := int64(math.MaxInt32) + 1 // no constant, which wouldn't compile for 32-bit
+	_, err = buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: int(above)})
+	if err == nil || !strings.Contains(err.Error(), "MaxElementsReturned 2147483648") {
+		t.Errorf("expected an error naming MaxElementsReturned, got %v", err)
+	}
+}
+
 // TestBuildSubscribePayloadQualifiesItemListType pins down that the ItemList's xsi:type
 // is a QName in the OPC XML-DA namespace: the envelope declares no default namespace, so
 // an unprefixed name would be in no namespace and name no type (p. 90, WSDL).

@@ -273,8 +273,9 @@ func TestTextXMLCanCarryArrivesUnchanged(t *testing.T) {
 	good := []string{"a\tb", "a\nb", "a\rb", "a\r\nb", "a\ufffdb", "a\x7fb", "ü", "€", "漢", "😀", "a\u0085b", `<&>"'`, "  padded  ",
 		"\ud7ff\ue000\U00010000\U0010ffff"}
 	for _, position := range textPositions() {
-		// A namespace is a prefix, which takes far fewer characters.
-		if position.part == "namespace" {
+		// A namespace is a prefix, which takes far fewer characters, and a BrowseFilter is an
+		// enumeration, see TestBrowseRejectsAnUnknownBrowseFilter.
+		if position.part == "namespace" || position.part == "BrowseFilter" {
 			continue
 		}
 		t.Run(position.name, func(t *testing.T) {
