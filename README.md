@@ -468,7 +468,8 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
 - `decimal` is decoded into a `float64`, which keeps about 15 to 17 significant digits:
   `922337203685477.5807` is read as `922337203685477.6`.
 - A `dateTime`, `date` or `time` without a zone is taken as UTC. A `date` is its midnight,
-  a `time` is on January 1st of year 0.
+  a `time` is on January 1st of year 0. A zone other than `Z` or an offset from `-14:00`
+  to `+14:00`, the range of XML Schema, is an error.
 - Some forms XML Schema does not allow are accepted. `float`, `double` and `decimal` take
   digit separators (`1_000`), hexadecimal floats (`0x1p4`) and `Infinity`, `inf` and `nan`
   in any letter case; `decimal` also takes exponents, `INF` and `NaN`, so it can be an
