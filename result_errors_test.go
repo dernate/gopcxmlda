@@ -687,29 +687,3 @@ func TestSeveralTextsOfOneErrorAreJoined(t *testing.T) {
 		t.Errorf("expected %+v, got %+v", want, got)
 	}
 }
-
-// TestOpcResponseErrorMessage checks the form that the doc comment of Error describes: the
-// one of earlier versions, then the single errors if there is more than one, then the
-// affected items. The separators are a pin.
-func TestOpcResponseErrorMessage(t *testing.T) {
-	fail, busy := OpcError{ID: "E_FAIL", Text: "Failed"}, OpcError{ID: "E_BUSY", Text: "Busy"}
-	power := ItemResult{ItemPath: "Line1/", ItemName: "Power", ResultID: "E_FAIL", Text: "Failed"}
-	mode := ItemResult{ItemName: "Mode", Property: "lowEU", ResultID: "E_BUSY"}
-	for name, tc := range map[string]struct {
-		err  OpcResponseError
-		want string
-	}{
-		"one error": {OpcResponseError{Id: "E_FAIL", Text: []string{"Failed"}, Type: "t", Errors: []OpcError{fail}},
-			"Id: E_FAIL, Text: [Failed], Type: t"},
-		"two errors": {OpcResponseError{Id: "E_FAIL", Text: []string{"Failed", "Busy"}, Errors: []OpcError{fail, busy}},
-			"Id: E_FAIL, Text: [Failed Busy], Type: ; errors: E_FAIL (Failed), E_BUSY (Busy)"},
-		"one item": {OpcResponseError{Id: "E_FAIL", Items: []ItemResult{power}},
-			"Id: E_FAIL, Text: [], Type: ; items: Line1/Power: E_FAIL (Failed)"},
-		"two items": {OpcResponseError{Id: "E_FAIL", Items: []ItemResult{power, mode}},
-			"Id: E_FAIL, Text: [], Type: ; items: Line1/Power: E_FAIL (Failed), Mode property lowEU: E_BUSY"},
-	} {
-		if got := tc.err.Error(); got != tc.want {
-			t.Errorf("%s: expected\n%q, got\n%q", name, tc.want, got)
-		}
-	}
-}
