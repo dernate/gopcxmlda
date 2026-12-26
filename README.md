@@ -611,8 +611,7 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
   specification describes (section 2.7.1).
 - `Read` can set `MaxAge` for the list and per item, but no `ReqType` and no list-level
   `ItemPath`. `Subscribe` sets `DeadBand`, `RequestedSamplingRate` and `EnableBuffering`
-  per item only, not for the list, and has no `ReqType`, `MaxAge` or list-level
-  `ItemPath`.
+  per item only, not for the list, and has no `ReqType` or list-level `ItemPath`.
 - `SubscriptionPolledRefresh` polls one `ServerSubHandle` per call, and its response is read
   as a single `ItemList`.
 - `Browse` can't ask for single properties by name, only for all of them
