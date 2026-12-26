@@ -296,6 +296,7 @@ func formatXsdFloat(f float64, bitSize int) string {
 type xmlWriteItem struct {
 	XMLName          xml.Name
 	ItemName         string `xml:"ItemName,attr,omitempty"`
+	ItemPath         string `xml:"ItemPath,attr,omitempty"`
 	ClientItemHandle string `xml:"ClientItemHandle,attr"`
 	Value            xmlWriteValue
 }
@@ -329,6 +330,7 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 		writeItems[i] = xmlWriteItem{
 			XMLName:          xml.Name{Local: namespace + ":Items"},
 			ItemName:         item.ItemName,
+			ItemPath:         item.ItemPath,
 			ClientItemHandle: (*ClientItemHandles)[i],
 			Value: xmlWriteValue{
 				XMLName:   xml.Name{Local: namespace + ":Value"},
