@@ -5,8 +5,10 @@ import (
 	"encoding/xml"
 	"io"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +159,34 @@ func TestWriteSendsItemPath(t *testing.T) {
 	}
 }
 
+// TestWriteDoesNotModifyItems pins down that Write leaves the caller's items alone. A
+// type written back into them would be taken for an explicitly set one by the next Write
+// and no longer describe a value changed in between.
+func TestWriteDoesNotModifyItems(t *testing.T) {
+	items := []TItem{
+		{ItemName: "Inferred", Value: TValue{Value: 1}},
+		{ItemName: "Explicit", Value: TValue{Type: "short", Value: 1}},
+	}
+	before := append([]TItem(nil), items...)
+	body := writeRequestBody(t, items)
+	if !strings.Contains(body, `<ns1:Value xsi:type="xsd:int">1<`) || !strings.Contains(body, `<ns1:Value xsi:type="xsd:short">1<`) {
+		t.Errorf("expected an inferred int and an explicit short, got: %s", body)
+	}
+	if !reflect.DeepEqual(items, before) {
+		t.Errorf("expected the items to stay unmodified, got %+v", items)
+	}
+
+	items[0].Value.Value = 2.5
+	items[1].Value.Value = 2
+	body = writeRequestBody(t, items)
+	if !strings.Contains(body, `<ns1:Value xsi:type="xsd:double">2.5<`) {
+		t.Errorf("expected the reused item to be sent as double, got: %s", body)
+	}
+	if !strings.Contains(body, `<ns1:Value xsi:type="xsd:short">2<`) {
+		t.Errorf("expected the explicit type to be kept, got: %s", body)
+	}
+}
+
 // TestBuildReadPayloadMismatchedHandlesReturnsErrorNotPanic pins down that a
 // ClientItemHandles slice shorter than items produces a clear error instead of an
 // index-out-of-range panic.
@@ -293,6 +323,198 @@ func TestBuildWritePayloadLexicalForms(t *testing.T) {
 	}
 }
 
+// TestWriteDecimalIsFixedPoint pins down that a decimal is written without an exponent:
+// unlike float and double, xsd:decimal has none.
+func TestWriteDecimalIsFixedPoint(t *testing.T) {
+	cases := []struct {
+		value interface{}
+		want  string
+	}{
+		{1e6, "1000000"},
+		{1234567.25, "1234567.25"},
+		{-1234567.25, "-1234567.25"},
+		{0.00001, "0.00001"},
+		{1e21, "1000000000000000000000"},
+		{0.1, "0.1"},
+		{12.0, "12"},
+		{float32(0.1), "0.1"},
+		{float32(16777216), "16777216"},
+	}
+	for _, tc := range cases {
+		element, decoded := writeAndDecode(t, TValue{Type: "decimal", Value: tc.value})
+		if want := `<ns1:Value xsi:type="xsd:decimal">` + tc.want + `</ns1:Value>`; element != want {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value, tc.value, want, element)
+		}
+		if f, ok := tc.value.(float64); ok && decoded.Value != f {
+			t.Errorf("expected %v after the round trip, got %#v", f, decoded.Value)
+		}
+	}
+
+	element, decoded := writeAndDecode(t, TValue{Type: "ArrayOfDecimal", Value: []float64{1e6, 0.00001}})
+	if want := `<ns1:decimal>1000000</ns1:decimal><ns1:decimal>0.00001</ns1:decimal>`; !strings.Contains(element, want) {
+		t.Errorf("expected %s, got %s", want, element)
+	}
+	if !reflect.DeepEqual(decoded.Value, []interface{}{1e6, 0.00001}) {
+		t.Errorf("expected the same array after the round trip, got %#v", decoded.Value)
+	}
+
+	if element, _ := writeAndDecode(t, TValue{Type: "double", Value: 1e6}); !strings.Contains(element, `>1e+06<`) {
+		t.Errorf("expected a double to keep its exponent, got %s", element)
+	}
+}
+
+// TestWriteDecimalFromOtherGoTypes pins down that Go values other than float32 and float64
+// are sent as decimal in their own text form if that is a decimal literal, and that nothing
+// else is sent as one (p. 23, section 2.7.1). A named float type or a *big.Float is not
+// converted to fixed-point notation: it is an error as soon as its text has an exponent.
+func TestWriteDecimalFromOtherGoTypes(t *testing.T) {
+	type level float64
+	type ratio float32
+	for _, tc := range []struct {
+		value interface{}
+		want  string
+	}{
+		{level(12.5), "12.5"},
+		{big.NewInt(-123), "-123"},
+		{-7, "-7"},
+		{"12.50", "12.50"},
+		{"+3", "+3"},
+	} {
+		element, _ := writeAndDecode(t, TValue{Type: "decimal", Value: tc.value})
+		if want := `<ns1:Value xsi:type="xsd:decimal">` + tc.want + `</ns1:Value>`; element != want {
+			t.Errorf("%T(%v): expected %s, got %s", tc.value, tc.value, want, element)
+		}
+	}
+
+	for _, value := range []TValue{
+		{Type: "decimal", Value: level(1e6)},
+		{Type: "decimal", Value: level(math.Inf(1))},
+		{Type: "decimal", Value: ratio(math.NaN())},
+		{Type: "decimal", Value: big.NewFloat(1e6)},
+		{Type: "decimal", Value: new(big.Float).SetInf(false)},
+		{Type: "decimal", Value: big.NewRat(1, 4)},
+		{Type: "decimal", Value: "1e6"},
+		{Type: "decimal", Value: "12,5"},
+		{Type: "decimal", Value: ""},
+		{Type: "decimal", Value: true},
+		{Type: "ArrayOfDecimal", Value: []string{"1", "1e6"}},
+		{Type: "ArrayOfDecimal", Value: []interface{}{1.5, "INF"}},
+	} {
+		requests := 0
+		s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			_, _ = w.Write([]byte(soapEnvelope(`<WriteResponse/>`)))
+		})
+		crh, cih := "", []string(nil)
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Item1", Value: value}}, &crh, &cih, "ns1", nil)
+		ts.Close()
+		if err == nil || !strings.Contains(err.Error(), "decimal") {
+			t.Errorf("%T(%v): expected an error naming decimal, got %v", value.Value, value.Value, err)
+		}
+		if requests != 0 {
+			t.Errorf("%T(%v): expected nothing to be sent", value.Value, value.Value)
+		}
+	}
+}
+
+// TestWriteDecimalLexicalForms pins down that every form of an XML Schema decimal
+// (p. 23, section 2.7.1) is sent as given: digits may be missing before or after the
+// point, and surrounding whitespace is collapsed by the receiver.
+func TestWriteDecimalLexicalForms(t *testing.T) {
+	for _, text := range []string{".5", "5.", "+.5", "-5.", " 12.50 ", "\t12.50\n", "\r\n .5 \t"} {
+		for _, value := range []TValue{
+			{Type: "decimal", Value: text},
+			{Type: "ArrayOfDecimal", Value: []string{text}},
+			{Type: "ArrayOfDecimal", Value: []interface{}{text}},
+		} {
+			var sent struct {
+				Value struct {
+					Text     string   `xml:",chardata"`
+					Elements []string `xml:"decimal"`
+				} `xml:"Body>Write>ItemList>Items>Value"`
+			}
+			s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if err := xml.NewDecoder(r.Body).Decode(&sent); err != nil {
+					t.Errorf("decoding the request: %v", err)
+				}
+				_, _ = w.Write([]byte(soapEnvelope(`<WriteResponse/>`)))
+			})
+			crh, cih := "", []string(nil)
+			_, err := s.Write(context.Background(), []TItem{{ItemName: "Item1", Value: value}}, &crh, &cih, "ns1", nil)
+			ts.Close()
+			if err != nil {
+				t.Errorf("%s %q: %v", value.Type, text, err)
+				continue
+			}
+			got := sent.Value.Text
+			if value.Type == "ArrayOfDecimal" {
+				got = strings.Join(sent.Value.Elements, "|")
+			}
+			if got != text {
+				t.Errorf("%s: expected %q to be sent, got %q", value.Type, text, got)
+			}
+		}
+	}
+}
+
+// TestWriteWholeFloatAsInteger pins down that a whole float forced to an integer type is
+// written without an exponent, which the XML Schema integer types don't have (p. 23,
+// section 2.7.1).
+func TestWriteWholeFloatAsInteger(t *testing.T) {
+	for _, typ := range []string{"byte", "short", "int", "long", "unsignedByte", "unsignedShort", "unsignedInt", "unsignedLong"} {
+		element := writtenValue(t, TValue{Type: typ, Value: 1e6})
+		if want := `<ns1:Value xsi:type="xsd:` + typ + `">1000000</ns1:Value>`; element != want {
+			t.Errorf("expected %s, got %s", want, element)
+		}
+	}
+	for _, tc := range []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Type: "int", Value: 1e6}, `>1000000<`},
+		{TValue{Type: "int", Value: float32(-2e6)}, `>-2000000<`},
+		{TValue{Type: "long", Value: 1e21}, `>1000000000000000000000<`},
+		{TValue{Type: "ArrayOfInt", Value: []float64{1e6, -3}}, `<ns1:int>1000000</ns1:int><ns1:int>-3</ns1:int>`},
+		{TValue{Type: "ArrayOfUnsignedLong", Value: []interface{}{float32(1e7)}}, `<ns1:unsignedLong>10000000</ns1:unsignedLong>`},
+		// Other floats forced to an integer type are sent unchanged.
+		{TValue{Type: "int", Value: 1.5}, `>1.5<`},
+		{TValue{Type: "int", Value: 1234567.5}, `>1.2345675e+06<`},
+		{TValue{Type: "int", Value: math.Inf(1)}, `>INF<`},
+		{TValue{Type: "int", Value: math.NaN()}, `>NaN<`},
+	} {
+		if element := writtenValue(t, tc.value); !strings.Contains(element, tc.want) {
+			t.Errorf("%T(%v) as %s: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, element)
+		}
+	}
+}
+
+// TestWriteForcedTypeAcceptsOtherGoTypes pins down that Write only rejects values which
+// can't be rendered as the declared type at all. It doesn't check that the Go type matches
+// the type: callers rely on that to force one.
+func TestWriteForcedTypeAcceptsOtherGoTypes(t *testing.T) {
+	type mode int
+	cases := []struct {
+		value TValue
+		want  string
+	}{
+		{TValue{Type: "double", Value: 5}, `xsi:type="xsd:double">5<`},
+		{TValue{Type: "int", Value: "42"}, `xsi:type="xsd:int">42<`},
+		{TValue{Type: "int", Value: mode(3)}, `xsi:type="xsd:int">3<`},
+		{TValue{Type: "duration", Value: "P1DT2H"}, `xsi:type="xsd:duration">P1DT2H<`},
+		{TValue{Type: "base64Binary", Value: []byte{1, 2, 3}}, `xsi:type="xsd:base64Binary">AQID<`},
+		{TValue{Type: "ArrayOfInt", Value: [2]int{1, 2}}, `xsi:type="ns1:ArrayOfInt"><ns1:int>1</ns1:int><ns1:int>2</ns1:int><`},
+		{TValue{Type: "ArrayOfByte", Value: []byte{1}}, `xsi:type="ns1:ArrayOfByte"><ns1:byte>1</ns1:byte><`},
+		// Pointers and structs that define their own text form are written in it.
+		{TValue{Type: "decimal", Value: big.NewInt(123)}, `xsi:type="xsd:decimal">123<`},
+		{TValue{Type: "string", Value: &url.URL{Scheme: "http", Host: "example.invalid"}}, `xsi:type="xsd:string">http://example.invalid<`},
+	}
+	for _, tc := range cases {
+		if element, _ := writeAndDecode(t, tc.value); !strings.Contains(element, tc.want) {
+			t.Errorf("%T as %s: expected %s, got %s", tc.value.Value, tc.value.Type, tc.want, element)
+		}
+	}
+}
+
 // TestBuildBrowsePayloadOmitsEmptyBrowseFilter pins down that an unset BrowseFilter is
 // left out rather than sent as BrowseFilter="": the attribute is an enumeration
 // (all/branch/item, default all) and a Java/Axis server rejected every Browse with
@@ -312,5 +534,262 @@ func TestBuildBrowsePayloadOmitsEmptyBrowseFilter(t *testing.T) {
 	}
 	if !strings.Contains(payload, `BrowseFilter="item"`) {
 		t.Fatalf("expected BrowseFilter=\"item\", got: %s", payload)
+	}
+}
+
+// TestBuildSubscribePayloadQualifiesItemListType pins down that the ItemList's xsi:type
+// is a QName in the OPC XML-DA namespace: the envelope declares no default namespace, so
+// an unprefixed name would be in no namespace and name no type (p. 90, WSDL).
+func TestBuildSubscribePayloadQualifiesItemListType(t *testing.T) {
+	crh := "crh1"
+	handles := []string{"h0"}
+	items := []TItem{{ItemName: "Item1"}}
+	payload, err := buildSubscribePayload("ns1", items, &crh, &handles, false, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, `<ns1:ItemList xsi:type="ns1:SubscribeRequestItemList" `) {
+		t.Fatalf("expected a qualified xsi:type on the ItemList, got: %s", payload)
+	}
+}
+
+// TestGetPropertiesPropertyNamesAreInTheOPCNamespace resolves the QName in each
+// <PropertyNames> element the way an XML processor does. An unprefixed name has to name
+// the standard property, which needs the OPC XML-DA namespace as default namespace in
+// scope (p. 76/77, section 3.9.1; p. 24: QNames are only equal with equal namespaces).
+func TestGetPropertiesPropertyNamesAreInTheOPCNamespace(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope(`<GetPropertiesResponse/>`)))
+	})
+	defer ts.Close()
+	crh := ""
+	options := TPropertyOptions{PropertyNames: []string{"accessRights", "ns1:euType"}}
+	if _, err := s.GetProperties(context.Background(), []TItem{{ItemName: "Item1"}}, options, &crh, "ns1"); err != nil {
+		t.Fatal(err)
+	}
+
+	const opc = "http://opcfoundation.org/webservices/XMLDA/1.0/"
+	want := []xml.Name{{Space: opc, Local: "accessRights"}, {Space: opc, Local: "euType"}}
+	if got := resolvePropertyNames(t, body); !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected %v, got %v in: %s", want, got, body)
+	}
+}
+
+// resolvePropertyNames returns the QName in every <PropertyNames> element of body,
+// resolved against the namespace declarations in scope there.
+func resolvePropertyNames(t *testing.T, body []byte) []xml.Name {
+	t.Helper()
+	var names []xml.Name
+	// The innermost scope is last; the key "" is the default namespace.
+	scopes := []map[string]string{{}}
+	decoder := xml.NewDecoder(strings.NewReader(string(body)))
+	inName, text := false, ""
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			return names
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			scope := map[string]string{}
+			for prefix, space := range scopes[len(scopes)-1] {
+				scope[prefix] = space
+			}
+			for _, attr := range token.Attr {
+				if attr.Name.Space == "xmlns" {
+					scope[attr.Name.Local] = attr.Value
+				} else if attr.Name.Space == "" && attr.Name.Local == "xmlns" {
+					scope[""] = attr.Value
+				}
+			}
+			scopes = append(scopes, scope)
+			inName, text = token.Name.Local == "PropertyNames", ""
+		case xml.CharData:
+			text += string(token)
+		case xml.EndElement:
+			if inName {
+				prefix, local, found := strings.Cut(strings.TrimSpace(text), ":")
+				if !found {
+					prefix, local = "", prefix
+				}
+				names = append(names, xml.Name{Space: scopes[len(scopes)-1][prefix], Local: local})
+				inName = false
+			}
+			scopes = scopes[:len(scopes)-1]
+		}
+	}
+}
+
+// requestOptions returns the attributes of the <Options> element of a request.
+func requestOptions(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	decoder := xml.NewDecoder(strings.NewReader(string(body)))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			t.Fatalf("no <Options> element (%v) in: %s", err, body)
+		}
+		if start, ok := token.(xml.StartElement); ok && start.Name.Local == "Options" {
+			attrs := map[string]string{}
+			for _, attr := range start.Attr {
+				attrs[attr.Name.Local] = attr.Value
+			}
+			return attrs
+		}
+	}
+}
+
+// TestSubscriptionRequestsSendTheServerLocaleID pins down that Subscribe and
+// SubscriptionPolledRefresh ask for the Server's locale: the server keeps no locale
+// between calls, it has to be requested in each one (p. 10, section 2.4).
+func TestSubscriptionRequestsSendTheServerLocaleID(t *testing.T) {
+	var body []byte
+	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(soapEnvelope("")))
+	})
+	defer ts.Close()
+	ctx := context.Background()
+
+	calls := map[string]func(options map[string]interface{}) error{
+		"Subscribe": func(options map[string]interface{}) error {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := s.Subscribe(ctx, []TItem{{ItemName: "Item1"}}, &crh, &cih, "", false, 0, options)
+			return err
+		},
+		"SubscriptionPolledRefresh": func(options map[string]interface{}) error {
+			crh := "crh1"
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, options, TServerTime{UseClientTime: true})
+			return err
+		},
+	}
+	cases := []struct {
+		name     string
+		localeID string
+		options  map[string]interface{}
+		want     map[string]string
+	}{
+		{"server locale", "de-DE", nil,
+			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "de-DE"}},
+		{"server locale and other options", "de-DE", map[string]interface{}{"ReturnItemTime": true},
+			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "de-DE", "ReturnItemTime": "true"}},
+		{"caller's locale wins", "de-DE", map[string]interface{}{"LocaleID": "fr-FR"},
+			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "fr-FR"}},
+		{"no locale", "", nil,
+			map[string]string{"ClientRequestHandle": "crh1"}},
+	}
+	for method, call := range calls {
+		for _, tc := range cases {
+			t.Run(method+" "+tc.name, func(t *testing.T) {
+				s.LocaleID = tc.localeID
+				var before map[string]interface{}
+				if tc.options != nil {
+					before = mergeOptions(tc.options, nil)
+				}
+				if err := call(tc.options); err != nil {
+					t.Fatal(err)
+				}
+				if got := requestOptions(t, body); !reflect.DeepEqual(got, tc.want) {
+					t.Errorf("expected Options %v, got %v", tc.want, got)
+				}
+				if !reflect.DeepEqual(tc.options, before) {
+					t.Errorf("the caller's options were modified: %v", tc.options)
+				}
+			})
+		}
+	}
+}
+
+// TestSubscriptionRequestsRejectANilServer pins down that merging the Server's LocaleID
+// doesn't turn the error for a nil *Server into a panic.
+func TestSubscriptionRequestsRejectANilServer(t *testing.T) {
+	var s *Server
+	crh, cih := "", []string(nil)
+	if _, err := s.Subscribe(context.Background(), nil, &crh, &cih, "", false, 0, nil); err == nil {
+		t.Error("Subscribe: expected an error")
+	}
+	if _, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", 0, "", &crh, nil,
+		TServerTime{UseClientTime: true}); err == nil {
+		t.Error("SubscriptionPolledRefresh: expected an error")
+	}
+}
+
+// TestTimeOptionIsSentAsUTCDateTime pins down the form of a time.Time option such as
+// RequestDeadline: an xsd:dateTime, in UTC (p. 34, section 3.1.6).
+func TestTimeOptionIsSentAsUTCDateTime(t *testing.T) {
+	cet := time.FixedZone("CET", 3600)
+	cases := map[string]struct {
+		value time.Time
+		want  string
+	}{
+		"UTC":                  {time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), "2026-01-02T03:04:05Z"},
+		"offset":               {time.Date(2026, 1, 2, 4, 4, 5, 0, cet), "2026-01-02T03:04:05Z"},
+		"fraction of a second": {time.Date(2026, 1, 2, 3, 4, 5, 250_000_000, time.UTC), "2026-01-02T03:04:05.25Z"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			crh, cih := "crh1", []string{"h0"}
+			payload, err := buildReadPayload(testServer(), &crh, &cih, "ns1", []TItem{{ItemName: "Item1"}},
+				map[string]interface{}{"RequestDeadline": tc.value})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := requestOptions(t, []byte(payload))["RequestDeadline"]; got != tc.want {
+				t.Errorf("expected RequestDeadline %q, got %q", tc.want, got)
+			}
+		})
+	}
+}
+
+// TestSubscribeRangeErrorsNameTheirSource pins down that a value outside its range is
+// reported with the item or parameter it came from.
+func TestSubscribeRangeErrorsNameTheirSource(t *testing.T) {
+	cases := map[string]struct {
+		item     TItem
+		pingRate uint
+		want     []string
+	}{
+		"ping rate": {TItem{ItemName: "Plant/Power"}, math.MaxInt32 + 1, []string{"SubscriptionPingRate"}},
+		"sampling rate": {TItem{ItemName: "Plant/Power", RequestedSamplingRate: math.MaxInt32 + 1}, 0,
+			[]string{"RequestedSamplingRate", `"Plant/Power"`}},
+		"deadband": {TItem{ItemName: "Plant/Power", DeadBand: 100.5}, 0, []string{"DeadBand", `"Plant/Power"`}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			crh, cih := "crh1", []string{"h0"}
+			_, err := buildSubscribePayload("ns1", []TItem{tc.item}, &crh, &cih, false, tc.pingRate, nil)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("expected %q in: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// TestSubscribeAcceptsTheRangeLimits pins down that the limits themselves are valid.
+func TestSubscribeAcceptsTheRangeLimits(t *testing.T) {
+	crh, cih := "crh1", []string{"h0", "h1"}
+	items := []TItem{
+		{ItemName: "Item1", DeadBand: 100, RequestedSamplingRate: math.MaxInt32},
+		{ItemName: "Item2"},
+	}
+	payload, err := buildSubscribePayload("ns1", items, &crh, &cih, false, math.MaxInt32, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`SubscriptionPingRate="2147483647"`, `RequestedSamplingRate="2147483647"`,
+		`Deadband="100"`, `Deadband="0"`} {
+		if !strings.Contains(payload, want) {
+			t.Errorf("expected %s in: %s", want, payload)
+		}
 	}
 }

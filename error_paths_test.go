@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -120,6 +122,24 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 			_, err := s.Write(ctx, []TItem{{ItemName: "A"}}, crh(), noHandles(), "", nil)
 			return err
 		},
+		"Write nil value with an explicit type": func() error {
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: TValue{Type: "string"}}}, crh(), noHandles(), "", nil)
+			return err
+		},
+		"Write nil element in a slice": func() error {
+			value := TValue{Type: "ArrayOfAnyType", Value: []interface{}{1, nil}}
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: value}}, crh(), noHandles(), "", nil)
+			return err
+		},
+		"Write nil element in a nested slice": func() error {
+			value := TValue{Type: "ArrayOfAnyType", Value: []interface{}{[]interface{}{nil}}}
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: value}}, crh(), noHandles(), "", nil)
+			return err
+		},
+		"Write []interface{} without a type": func() error {
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: TValue{Value: []interface{}{1}}}}, crh(), noHandles(), "", nil)
+			return err
+		},
 		"Write unsupported value type": func() error {
 			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: TValue{Value: struct{}{}}}}, crh(), noHandles(), "", nil)
 			return err
@@ -141,6 +161,70 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, nil, "")
 			return err
 		},
+	}
+	// Subscribe parameters outside the range of the specification.
+	for name, item := range map[string]TItem{
+		"sampling rate over xs:int": {ItemName: "A", RequestedSamplingRate: 3_000_000_000},
+		"deadband +Inf":             {ItemName: "A", DeadBand: math.Inf(1)},
+		"deadband -Inf":             {ItemName: "A", DeadBand: math.Inf(-1)},
+		"deadband NaN":              {ItemName: "A", DeadBand: math.NaN()},
+		"negative deadband":         {ItemName: "A", DeadBand: -5},
+		"deadband over 100":         {ItemName: "A", DeadBand: 150},
+	} {
+		cases["Subscribe "+name] = func() error {
+			_, err := s.Subscribe(ctx, []TItem{item}, crh(), noHandles(), "", false, 0, nil)
+			return err
+		}
+	}
+	cases["Subscribe ping rate over xs:int"] = func() error {
+		_, err := s.Subscribe(ctx, items, crh(), noHandles(), "", false, 4_000_000_000, nil)
+		return err
+	}
+	// Values that have no representation in their declared type.
+	number, now := 42, time.Now()
+	for name, value := range map[string]TValue{
+		"decimal +Inf":        {Type: "decimal", Value: math.Inf(1)},
+		"decimal -Inf":        {Type: "decimal", Value: math.Inf(-1)},
+		"decimal NaN":         {Type: "decimal", Value: math.NaN()},
+		"decimal float32 Inf": {Type: "decimal", Value: float32(math.Inf(1))},
+		"ArrayOfDecimal NaN":  {Type: "ArrayOfDecimal", Value: []float64{1, math.NaN()}},
+
+		"pointer as int":                 {Type: "int", Value: &number},
+		"nil pointer as int":             {Type: "int", Value: (*int)(nil)},
+		"nil *big.Int as decimal":        {Type: "decimal", Value: (*big.Int)(nil)},
+		"nil *big.Int as string":         {Type: "string", Value: (*big.Int)(nil)},
+		"*time.Time as dateTime":         {Type: "dateTime", Value: &now},
+		"map as string":                  {Type: "string", Value: map[string]int{"a": 1}},
+		"struct as string":               {Type: "string", Value: struct{ A int }{1}},
+		"channel as string":              {Type: "string", Value: make(chan int)},
+		"func as string":                 {Type: "string", Value: func() {}},
+		"slice as int":                   {Type: "int", Value: []int{1, 2}},
+		"[]byte as string":               {Type: "string", Value: []byte{1, 2}},
+		"array as base64Binary":          {Type: "base64Binary", Value: [2]byte{1, 2}},
+		"int as ArrayOfInt":              {Type: "ArrayOfInt", Value: 5},
+		"string as ArrayOfAnyType":       {Type: "ArrayOfAnyType", Value: "ab"},
+		"pointer as ArrayOfInt":          {Type: "ArrayOfInt", Value: &[]int{1}},
+		"nested slice in ArrayOfInt":     {Type: "ArrayOfInt", Value: [][]int{{1, 2}}},
+		"[]byte in ArrayOfString":        {Type: "ArrayOfString", Value: [][]byte{{1, 2}}},
+		"pointer in an ArrayOfAnyType":   {Type: "ArrayOfAnyType", Value: []interface{}{&number}},
+		"decimal exponent string":        {Type: "decimal", Value: "1e6"},
+		"decimal signed exponent string": {Type: "decimal", Value: "1E+06"},
+		"decimal INF string":             {Type: "decimal", Value: "INF"},
+		"decimal NaN text string":        {Type: "decimal", Value: "NaN"},
+		"decimal fraction string":        {Type: "decimal", Value: "1/4"},
+		"decimal comma string":           {Type: "decimal", Value: "1,5"},
+		"decimal lone point string":      {Type: "decimal", Value: "."},
+		"decimal lone sign string":       {Type: "decimal", Value: "+"},
+		"decimal empty string":           {Type: "decimal", Value: ""},
+		"decimal whitespace only string": {Type: "decimal", Value: " \t\n"},
+		"decimal inner space string":     {Type: "decimal", Value: "1 2"},
+		"decimal hex string":             {Type: "decimal", Value: "0x10"},
+		"decimal non-XML space string":   {Type: "decimal", Value: "\u00a012"},
+	} {
+		cases["Write "+name] = func() error {
+			_, err := s.Write(ctx, []TItem{{ItemName: "A", Value: value}}, crh(), noHandles(), "", nil)
+			return err
+		}
 	}
 	for name, call := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -210,7 +294,7 @@ func TestCalcHoldTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := serverTime.Add(1500 * time.Millisecond).Format(time.RFC3339); got != want {
+	if want := serverTime.Add(1500 * time.Millisecond).Format(time.RFC3339Nano); got != want {
 		t.Fatalf("expected HoldTime %s based on the server time, got %s", want, got)
 	}
 
@@ -225,6 +309,39 @@ func TestCalcHoldTime(t *testing.T) {
 	}
 	if parsed.Before(before.Add(60*time.Second)) || parsed.After(time.Now().Add(61*time.Second)) {
 		t.Fatalf("expected HoldTime about 60s after the client time, got %s", got)
+	}
+}
+
+// TestCalcHoldTimeKeepsFractionalSeconds pins down that the HoldTime isn't truncated to
+// whole seconds, which would make the server hold for up to 999 ms less than asked, or
+// not at all: the HoldTime is an xsd:dateTime, an absolute time the server waits for
+// (p. 13, section 2.5.2; p. 62, section 3.6.1).
+func TestCalcHoldTimeKeepsFractionalSeconds(t *testing.T) {
+	serverTime := time.Date(2026, 9, 25, 12, 0, 0, 750_000_000, time.UTC)
+	got, err := calcHoldTime(200, TServerTime{ServerTime: serverTime})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "2026-09-25T12:00:00.95Z"; got != want {
+		t.Fatalf("expected HoldTime %s, got %s", want, got)
+	}
+
+	// The same holds for the client's clock: the HoldTime lies between the client times
+	// right before and right after the call, each plus the offset. Truncated to whole
+	// seconds it would lie before them.
+	before := time.Now().Round(0)
+	got, err = calcHoldTime(200, TServerTime{UseClientTime: true})
+	after := time.Now().Round(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, got)
+	if err != nil {
+		t.Fatalf("HoldTime %q is not an xsd:dateTime: %v", got, err)
+	}
+	if offset := 200 * time.Millisecond; parsed.Before(before.Add(offset)) || parsed.After(after.Add(offset)) {
+		t.Fatalf("expected a HoldTime between %s and %s, got %s",
+			before.Add(offset).Format(time.RFC3339Nano), after.Add(offset).Format(time.RFC3339Nano), got)
 	}
 }
 

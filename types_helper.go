@@ -42,6 +42,28 @@ func findTypeAttr(attrs []xml.Attr) *xml.Attr {
 	return fallback
 }
 
+// isNilElement reports whether attrs mark the element as null, i.e. carry xsi:nil with
+// the xsd:boolean value true. The attribute is located like xsi:type in findTypeAttr:
+// preferably in the xsi namespace, otherwise by its local name.
+func isNilElement(attrs []xml.Attr) bool {
+	var value string
+	found := false
+	for _, attr := range attrs {
+		if attr.Name.Local != "nil" {
+			continue
+		}
+		if attr.Name.Space == xsiNamespace {
+			value = attr.Value
+			break
+		}
+		if !found {
+			value, found = attr.Value, true
+		}
+	}
+	value = strings.TrimSpace(value)
+	return value == "true" || value == "1"
+}
+
 // UnmarshalXML Helper function to unmarshal XML into a TValue struct. A value that nests
 // more than 64 levels deep is an error.
 func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
@@ -53,12 +75,18 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 // either single or array values.
 // Array values are handled by the decodeArrayOf function, whereas single values
 // are handled by the switch statement that handles the different types.
+// A null value (xsi:nil="true") is not decoded at all: Value stays nil.
 func (v *TValue) unmarshalAtDepth(d *xml.Decoder, start xml.StartElement, depth int) error {
 	if depth > maxValueDepth {
 		return fmt.Errorf("gopcxmlda: value nests more than %d levels deep", maxValueDepth)
 	}
+	isNil := isNilElement(start.Attr)
 	typeAttr := findTypeAttr(start.Attr)
 	if typeAttr == nil {
+		if isNil {
+			v.Type, v.Namespace, v.Value = "", "", nil
+			return d.Skip()
+		}
 		return fmt.Errorf("gopcxmlda: missing xsi:type attribute on <%s> element", start.Name.Local)
 	}
 	// xsi:type is a QName. It is usually prefixed ("xsd:int", "ns1:ArrayOfDouble"), but
@@ -74,6 +102,10 @@ func (v *TValue) unmarshalAtDepth(d *xml.Decoder, start xml.StartElement, depth 
 	}
 	v.Namespace = prefix
 	v.Type = local
+	if isNil {
+		v.Value = nil
+		return d.Skip()
+	}
 	switch v.Type {
 	case "string", "QName":
 		var data string
@@ -317,7 +349,8 @@ func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 //	</Value>
 //
 // Each element is decoded like a <Value> of its own, so Value becomes a []interface{}
-// holding the elements' decoded values - a nested array as a nested []interface{}.
+// holding the elements' decoded values - a nested array as a nested []interface{}, a
+// null element (xsi:nil="true") as nil.
 // depth is the array's own nesting level, see maxValueDepth.
 func (v *TValue) decodeArrayOfAnyType(d *xml.Decoder, start *xml.StartElement, depth int) error {
 	var values []interface{}
@@ -439,6 +472,24 @@ func (r *TBaseResult) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 	return nil
 }
 
+// UnmarshalXML decodes a TSoapError without the whitespace around the faultcode and the
+// faultstring. The specification's fault example puts both on lines of their own (p. 21,
+// section 2.6), and that layout is not part of the QName or the message. A faultcode of
+// only whitespace is kept as sent: trimmed to "" it would no longer be reported as a
+// fault, and the failed operation would look like a success.
+func (f *TSoapError) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type plainError TSoapError
+	aux := (*plainError)(f)
+	if err := d.DecodeElement(aux, &start); err != nil {
+		return err
+	}
+	if code := strings.TrimSpace(f.FaultCode); code != "" {
+		f.FaultCode = code
+	}
+	f.FaultString = strings.TrimSpace(f.FaultString)
+	return nil
+}
+
 func valueIsArrayOrSlice(value interface{}) bool {
 	if value == nil {
 		return false
@@ -452,29 +503,80 @@ func valueIsArrayOrSlice(value interface{}) bool {
 	}
 }
 
-// setOpcXmlDaTypes infers and fills in the OPC-XML-DA wire type (Value.Type) for
-// every item whose Value.Type isn't already set. It returns an error - rather than
-// silently leaving Value.Type empty - for any item whose Value.Value is nil or of an
-// unsupported Go type, since building a Write/Subscribe payload from such an item
-// would otherwise fail deep inside XML marshalling with a much less useful error (or,
-// prior to this check, panic outright on a nil Value.Value).
+// setOpcXmlDaTypes returns a copy of items in which the OPC-XML-DA wire type
+// (Value.Type) is inferred for every item whose Value.Type isn't already set. The
+// caller's items stay unmodified: an inferred type left in them would count as set
+// explicitly in the next Write, even if the value has changed since. It returns an error -
+// rather than silently leaving Value.Type empty - for any such item whose Value.Value is of
+// an unsupported Go type, since building a Write payload from it would otherwise fail deep
+// inside XML marshalling with a much less useful error. A nil Value.Value is an error
+// even if Value.Type is set: a Write always has to supply a value, and there is none. So is
+// a value that can't be rendered as the set Value.Type at all, see checkValueKind.
 func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
+	items = append([]TItem(nil), items...)
 	for i := range items {
-		if items[i].Value.Type == "" {
-			// Only set the type if it is not already set
+		if items[i].Value.Type == "" || items[i].Value.Value == nil {
+			// Only set the type if it is not already set; a nil value is always an error
 			item, err := getOpcXmlDaType(items[i].Value.Value)
 			if err != nil {
 				return nil, fmt.Errorf("gopcxmlda: item %d (%q): %w", i, items[i].ItemName, err)
 			}
 			items[i].Value.Type = item
 		}
+		if err := checkValueKind(items[i].Value.Type, items[i].Value.Value); err != nil {
+			return nil, fmt.Errorf("gopcxmlda: item %d (%q): %w", i, items[i].ItemName, err)
+		}
 	}
 	return items, nil
 }
 
+// checkValueKind returns an error if value can't be rendered as typ at all, such as a
+// pointer or a slice as an int, or a single value as an array. It deliberately doesn't
+// check whether the Go type matches typ any further: setting Value.Type is how callers
+// force a type, e.g. to send an int as double.
+func checkValueKind(typ string, value interface{}) error {
+	if !strings.HasPrefix(typ, "ArrayOf") {
+		return checkScalarKind(typ, value)
+	}
+	if !valueIsArrayOrSlice(value) {
+		return fmt.Errorf("a value of type %T can't be written as %s, which takes a slice", value, typ)
+	}
+	return nil
+}
+
+// checkScalarKind is checkValueKind for a single value, i.e. for a typ other than ArrayOf*
+// or for an array element. The acceptance of types with their own text form only takes
+// effect for a typ other than ArrayOf*: array elements must have a type that
+// getOpcXmlDaType knows, and a slice type with a String method, like net.IP, is a slice.
+func checkScalarKind(typ string, value interface{}) error {
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		if _, ok := value.([]byte); ok && typ == "base64Binary" {
+			return nil
+		}
+	case reflect.Ptr, reflect.Map, reflect.Struct, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		if rv.Kind() == reflect.Ptr && rv.IsNil() {
+			break
+		}
+		switch value.(type) {
+		case time.Time:
+			return nil
+		case *time.Time:
+			// Its String method doesn't return an XML Schema form.
+		case fmt.Formatter, fmt.Stringer, error:
+			// The value defines its own text form, e.g. a *big.Int.
+			return nil
+		}
+	default:
+		return nil
+	}
+	return fmt.Errorf("a value of type %T can't be written as %s", value, typ)
+}
+
 func getOpcXmlDaType(value interface{}) (string, error) {
 	if value == nil {
-		return "", fmt.Errorf("Value.Value must not be nil - set it before calling Write/Subscribe, or set Value.Type explicitly")
+		return "", fmt.Errorf("Value.Value and its elements must not be nil - set them before calling Write, even if Value.Type is set")
 	}
 	// A []byte is sent as a single base64Binary value: the specification explicitly
 	// excludes ArrayOfUnsignedByte, as base64 is the more efficient encoding for bytes.

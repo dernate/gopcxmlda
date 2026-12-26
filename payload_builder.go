@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -60,9 +61,14 @@ func newXmlOptions(namespace, elementName string, options map[string]interface{}
 	}
 }
 
+// optionAttrs renders options as attributes. A time.Time, e.g. a RequestDeadline, is
+// written as an xsd:dateTime in UTC instead of in Go's default format.
 func optionAttrs(options map[string]interface{}) []xml.Attr {
 	attrs := make([]xml.Attr, 0, len(options))
 	for key, value := range options {
+		if t, ok := value.(time.Time); ok {
+			value = t.UTC().Format(time.RFC3339Nano)
+		}
 		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: key}, Value: fmt.Sprintf("%v", value)})
 	}
 	return attrs
@@ -209,10 +215,31 @@ func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string,
 	return marshalPayload(namespace, body)
 }
 
+// arrayElementTypes maps the array types of the specification's WSDL to the name of their
+// elements, which is also the elements' XML Schema type. ArrayOfAnyType is missing because
+// its elements each have a type of their own.
+var arrayElementTypes = map[string]string{
+	"ArrayOfByte":          "byte",
+	"ArrayOfShort":         "short",
+	"ArrayOfUnsignedShort": "unsignedShort",
+	"ArrayOfInt":           "int",
+	"ArrayOfUnsignedInt":   "unsignedInt",
+	"ArrayOfLong":          "long",
+	"ArrayOfUnsignedLong":  "unsignedLong",
+	"ArrayOfFloat":         "float",
+	"ArrayOfDecimal":       "decimal",
+	"ArrayOfDouble":        "double",
+	"ArrayOfBoolean":       "boolean",
+	"ArrayOfString":        "string",
+	"ArrayOfDateTime":      "dateTime",
+}
+
 // xmlWriteValue renders the <namespace:Value xsi:type="..."> element of a Write item,
-// either as scalar text content or, for slice/array values, as one typed sub-element
-// per entry (e.g. <namespace:int>1</namespace:int>). Implementing xml.Marshaler here
-// (instead of building the element by hand) ensures the value content is escaped.
+// either as scalar text content or, for slice/array values, as one sub-element per entry,
+// named by the array type (e.g. <namespace:int>1</namespace:int> in an ArrayOfInt).
+// The elements of an ArrayOfAnyType are <namespace:anyType xsi:type="..."> instead, see
+// encodeAnyType. Implementing xml.Marshaler here (instead of building the element by hand)
+// ensures the value content is escaped.
 type xmlWriteValue struct {
 	XMLName   xml.Name
 	Namespace string
@@ -227,27 +254,68 @@ func (v xmlWriteValue) MarshalXML(e *xml.Encoder, start xml.StartElement) error 
 		return err
 	}
 
-	_, isBytes := v.Value.([]byte)
-	if valueIsArrayOrSlice(v.Value) && !(isBytes && v.Type == "base64Binary") {
+	if strings.HasPrefix(v.Type, "ArrayOf") {
 		rv := reflect.ValueOf(v.Value)
 		for i := 0; i < rv.Len(); i++ {
 			elem := rv.Index(i).Interface()
+			if v.Type == "ArrayOfAnyType" {
+				if err := v.encodeAnyType(e, elem); err != nil {
+					return err
+				}
+				continue
+			}
 			elemType, err := getOpcXmlDaType(elem)
 			if err != nil {
 				return err
 			}
-			// Array elements are named after their type in the OPC XML-DA namespace,
-			// e.g. <ns0:int> inside an ns0:ArrayOfInt.
+			// Array elements are named by the declared array type in the OPC XML-DA
+			// namespace, e.g. <ns0:int> inside an ns0:ArrayOfInt. Only for array types the
+			// specification doesn't define, the Go type of the element has to do.
+			if declared, ok := arrayElementTypes[v.Type]; ok {
+				elemType = declared
+			}
 			elemStart := xml.StartElement{Name: xml.Name{Local: fmt.Sprintf("%s:%s", v.Namespace, elemType)}}
-			if err := e.EncodeElement(xml.CharData(formatXsdScalar(elem)), elemStart); err != nil {
+			if err := checkScalarKind(elemType, elem); err != nil {
+				return err
+			}
+			text, err := formatXsdScalar(elemType, elem)
+			if err != nil {
+				return err
+			}
+			if err := e.EncodeElement(xml.CharData(text), elemStart); err != nil {
 				return err
 			}
 		}
-	} else if err := e.EncodeToken(xml.CharData(formatXsdScalar(v.Value))); err != nil {
-		return err
+	} else {
+		text, err := formatXsdScalar(v.Type, v.Value)
+		if err != nil {
+			return err
+		}
+		if err := e.EncodeToken(xml.CharData(text)); err != nil {
+			return err
+		}
 	}
 
 	return e.EncodeToken(start.End())
+}
+
+// encodeAnyType renders an element of an ArrayOfAnyType: like a <Value> of its own, with an
+// xsi:type inferred from the element's Go type. A nested []interface{} - what decoding any
+// nested array produces - becomes a nested ArrayOfAnyType.
+func (v xmlWriteValue) encodeAnyType(e *xml.Encoder, elem interface{}) error {
+	elemType := "ArrayOfAnyType"
+	if _, ok := elem.([]interface{}); !ok {
+		var err error
+		if elemType, err = getOpcXmlDaType(elem); err != nil {
+			return err
+		}
+	}
+	return e.Encode(xmlWriteValue{
+		XMLName:   xml.Name{Local: v.Namespace + ":anyType"},
+		Namespace: v.Namespace,
+		Type:      elemType,
+		Value:     elem,
+	})
 }
 
 // writeTypeQName returns the xsi:type of a written value. Only the ArrayOf* types are
@@ -261,35 +329,84 @@ func writeTypeQName(namespace, typ string) string {
 	return "xsd:" + typ
 }
 
-// formatXsdScalar renders a single value in the lexical form of its XML Schema type.
+// integerTypes are the integer types of XML Schema that OPC XML-DA uses.
+var integerTypes = map[string]bool{
+	"byte": true, "short": true, "int": true, "long": true,
+	"unsignedByte": true, "unsignedShort": true, "unsignedInt": true, "unsignedLong": true,
+}
+
+// decimalLiteral matches the lexical form of xsd:decimal without surrounding whitespace: an
+// optional sign and digits with an optional point, before or after which the digits may be
+// missing.
+var decimalLiteral = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$`)
+
+// xmlWhitespace are the characters XML Schema collapses around a decimal.
+const xmlWhitespace = " \t\r\n"
+
+// formatXsdScalar renders a single value in the lexical form of the XML Schema type typ.
+// For decimal, a result that is no decimal literal, apart from surrounding XML whitespace,
+// is an error, whatever the Go type: only float32 and float64 are converted to fixed-point
+// notation, any other value has to come out as a decimal literal by itself. The text
+// itself is returned unchanged.
+func formatXsdScalar(typ string, value interface{}) (string, error) {
+	text, err := formatXsdText(typ, value)
+	if err == nil && typ == "decimal" && !decimalLiteral.MatchString(strings.Trim(text, xmlWhitespace)) {
+		return "", fmt.Errorf("%q can't be written as a decimal", text)
+	}
+	return text, err
+}
+
+// formatXsdText is formatXsdScalar without the check of the result.
 // fmt's %v is right for most types but not for these: time.Time would come out as
-// "2006-01-02 15:04:05 +0000 UTC" instead of an xsd:dateTime, infinities as "+Inf"
-// instead of "INF", and a []byte (base64Binary) as a list of numbers.
-func formatXsdScalar(value interface{}) string {
+// "2006-01-02 15:04:05 +0000 UTC" instead of an xsd:dateTime, xsd:date or xsd:time,
+// infinities as "+Inf" instead of "INF", and a []byte (base64Binary) as a list of numbers.
+func formatXsdText(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
-		return v.Format(time.RFC3339Nano)
+		switch typ {
+		case "date":
+			return v.Format("2006-01-02Z07:00"), nil
+		case "time":
+			return v.Format("15:04:05.999999999Z07:00"), nil
+		}
+		return v.Format(time.RFC3339Nano), nil
 	case float32:
-		return formatXsdFloat(float64(v), 32)
+		return formatXsdFloat(typ, float64(v), 32)
 	case float64:
-		return formatXsdFloat(v, 64)
+		return formatXsdFloat(typ, v, 64)
 	case []byte:
-		return base64.StdEncoding.EncodeToString(v)
+		return base64.StdEncoding.EncodeToString(v), nil
 	default:
-		return fmt.Sprintf("%v", value)
+		return fmt.Sprintf("%v", value), nil
 	}
 }
 
-func formatXsdFloat(f float64, bitSize int) string {
+func isWhole(f float64) bool {
+	return !math.IsInf(f, 0) && f == math.Trunc(f)
+}
+
+// formatXsdFloat renders f with the fewest digits that read back as the same value.
+// xsd:decimal is a fixed-point type: unlike xsd:float and xsd:double, it has neither
+// an exponent nor INF and NaN, which are therefore an error. A whole number forced to an
+// integer type is written without an exponent too.
+func formatXsdFloat(typ string, f float64, bitSize int) (string, error) {
+	if typ == "decimal" {
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return "", fmt.Errorf("%v can't be written as a decimal", f)
+		}
+		return strconv.FormatFloat(f, 'f', -1, bitSize), nil
+	}
 	switch {
 	case math.IsNaN(f):
-		return "NaN"
+		return "NaN", nil
 	case math.IsInf(f, 1):
-		return "INF"
+		return "INF", nil
 	case math.IsInf(f, -1):
-		return "-INF"
+		return "-INF", nil
+	case integerTypes[typ] && isWhole(f):
+		return strconv.FormatFloat(f, 'f', -1, bitSize), nil
 	default:
-		return strconv.FormatFloat(f, 'g', -1, bitSize)
+		return strconv.FormatFloat(f, 'g', -1, bitSize), nil
 	}
 }
 
@@ -395,8 +512,23 @@ func buildSubscribePayload(namespace string, items []TItem, ClientRequestHandle 
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
 		return "", err
 	}
+	// SubscriptionPingRate and RequestedSamplingRate are an xs:int, and the deadband is a
+	// percentage.
+	if subscriptionPingRate > math.MaxInt32 {
+		return "", fmt.Errorf("gopcxmlda: SubscriptionPingRate %d is out of range, must be at most %d milliseconds",
+			subscriptionPingRate, math.MaxInt32)
+	}
 	subscribeItems := make([]xmlSubscribeItem, len(items))
 	for i, item := range items {
+		if item.RequestedSamplingRate > math.MaxInt32 {
+			return "", fmt.Errorf("gopcxmlda: RequestedSamplingRate %d for item %q is out of range, must be at most %d milliseconds",
+				item.RequestedSamplingRate, item.ItemName, math.MaxInt32)
+		}
+		// Written this way round, the condition also rejects NaN.
+		if !(item.DeadBand >= 0 && item.DeadBand <= 100) {
+			return "", fmt.Errorf("gopcxmlda: DeadBand %v for item %q is out of range, must be between 0 and 100 percent",
+				item.DeadBand, item.ItemName)
+		}
 		subscribeItems[i] = xmlSubscribeItem{
 			XMLName: xml.Name{Local: namespace + ":Items"},
 			Type:    namespace + ":SubscribeRequestItem",
@@ -425,7 +557,7 @@ func buildSubscribePayload(namespace string, items []TItem, ClientRequestHandle 
 		Options:              newXmlOptions(namespace, "Options", mergedOpts),
 		ItemList: xmlSubscribeItemList{
 			XMLName:  xml.Name{Local: namespace + ":ItemList"},
-			Type:     "SubscribeRequestItemList",
+			Type:     namespace + ":SubscribeRequestItemList",
 			ItemPath: "",
 			Items:    subscribeItems,
 		},
@@ -487,14 +619,17 @@ func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace str
 	return marshalPayload(namespace, body)
 }
 
+// calcHoldTime returns the HoldTime of a SubscriptionPolledRefresh: subscriptionPingRate
+// milliseconds after the server time, or after the client time if UseClientTime is set.
+// It keeps fractional seconds, as the server waits for this absolute time.
 func calcHoldTime(subscriptionPingRate uint, ServerTime TServerTime) (string, error) {
 	if ServerTime.UseClientTime {
 		now := time.Now()
 		next := now.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-		return next.Format(time.RFC3339), nil
+		return next.Format(time.RFC3339Nano), nil
 	}
 	next := ServerTime.ServerTime.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-	return next.Format(time.RFC3339), nil
+	return next.Format(time.RFC3339Nano), nil
 }
 
 type xmlItemID struct {
@@ -503,8 +638,16 @@ type xmlItemID struct {
 	ItemPath string `xml:"ItemPath,attr"`
 }
 
+// opcNamespace is the target namespace of the specification's WSDL.
+const opcNamespace = "http://opcfoundation.org/webservices/XMLDA/1.0/"
+
+// xmlPropertyName renders a <PropertyNames> element. Its content is a QName, so it
+// declares the OPC XML-DA namespace as default namespace: without that, an unprefixed
+// name such as "accessRights" would be in no namespace instead of naming the standard
+// property.
 type xmlPropertyName struct {
 	XMLName xml.Name
+	Xmlns   string `xml:"xmlns,attr"`
 	Value   string `xml:",chardata"`
 }
 
@@ -534,6 +677,7 @@ func buildGetPropertiesPayload(s *Server, ClientRequestHandle *string, namespace
 	for i, name := range PropertyOptions.PropertyNames {
 		propertyNames[i] = xmlPropertyName{
 			XMLName: xml.Name{Local: namespace + ":PropertyNames"},
+			Xmlns:   opcNamespace,
 			Value:   name,
 		}
 	}
