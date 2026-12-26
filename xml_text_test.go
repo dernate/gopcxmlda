@@ -329,7 +329,7 @@ func TestNamespaceHasToBeAFreePrefix(t *testing.T) {
 }
 
 // TestOptionKeys pins down that a key of the options map, which becomes an attribute name,
-// has to be an XML name without a colon.
+// has to be an XML name without a colon, and that a nil value, which has no text, is an error.
 func TestOptionKeys(t *testing.T) {
 	var request []byte
 	s := answeringServer(t, &request)
@@ -381,6 +381,14 @@ func TestOptionKeys(t *testing.T) {
 					t.Errorf("key %q not sent: %s", key, request)
 				}
 				receivedTexts(t, request) // well-formed
+			}
+			request = nil
+			err := call(map[string]interface{}{"RequestDeadline": nil})
+			if err == nil || !strings.Contains(err.Error(), `option "RequestDeadline"`) || strings.Contains(err.Error(), "<nil>") {
+				t.Errorf("nil value: expected an error naming the option, got %v", err)
+			}
+			if request != nil {
+				t.Errorf("nil value: server contacted: %s", request)
 			}
 		})
 	}
