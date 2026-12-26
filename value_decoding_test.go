@@ -1,7 +1,9 @@
 package gopcxmlda
 
 import (
+	"context"
 	"encoding/xml"
+	"net/http"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -1084,6 +1086,118 @@ func TestDateTimeForms(t *testing.T) {
 			}
 			if err != nil || !isEqualTime(v.Value, tc.want) {
 				t.Errorf("expected %v, got %v, %v", tc.want, v.Value, err)
+			}
+		})
+	}
+}
+
+// TestZoneOffsetRange checks that an offset is accepted from -14:00 to +14:00, the range of
+// XML Schema Part 2, whatever the Go version: time.Parse accepts more, how much depends on
+// the version.
+func TestZoneOffsetRange(t *testing.T) {
+	forms := []struct {
+		typ, text string
+		want      time.Time // with the clock reading of text, in UTC
+	}{
+		{"dateTime", "2026-03-01T12:30:00", time.Date(2026, 3, 1, 12, 30, 0, 0, time.UTC)},
+		{"dateTime", "2026-03-01T12:30:00.25", time.Date(2026, 3, 1, 12, 30, 0, 25e7, time.UTC)},
+		{"dateTime", "2026-03-01T24:00:00", time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)},
+		{"dateTime", "2026-03-01T24:00:00.000", time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC)},
+		{"date", "2026-03-01", time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)},
+		{"time", "12:30:00", time.Date(0, 1, 1, 12, 30, 0, 0, time.UTC)},
+		{"time", "12:30:00.25", time.Date(0, 1, 1, 12, 30, 0, 25e7, time.UTC)},
+		{"time", "24:00:00", time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"time", "24:00:00.000", time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	accepted := map[string]int{ // the offset in minutes
+		"": 0, "Z": 0, "+00:00": 0, "-00:00": 0, "+05:30": 330, "-05:00": -300,
+		"+13:59": 839, "-13:59": -839, "+14:00": 840, "-14:00": -840,
+	}
+	rejected := []string{"+14:01", "-14:01", "-14:30", "+15:00", "-15:00", "+20:00", "+24:00", "+24:60", "+13:60", "-00:60", "+99:00", "-99:00"}
+
+	for _, form := range forms {
+		// Every text is decoded as a value and as an element of an array. Only dateTime has
+		// an array type of its own.
+		read := func(t *testing.T, text string, check func(got interface{}, err error)) {
+			t.Helper()
+			v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:`+form.typ+`">`+text+`</Value>`)
+			check(v.Value, err)
+			arrays := []string{`<Value ` + valueNamespaces + ` xsi:type="ns1:ArrayOfAnyType"><anyType xsi:type="xsd:` + form.typ + `">` + text + `</anyType></Value>`}
+			if form.typ == "dateTime" {
+				arrays = append(arrays, `<Value `+valueNamespaces+` xsi:type="ns1:ArrayOfDateTime"><dateTime>`+text+`</dateTime></Value>`)
+			}
+			for _, doc := range arrays {
+				v, err := decodeValue(t, doc)
+				var got interface{}
+				if elements, ok := v.Value.([]interface{}); ok && len(elements) == 1 {
+					got = elements[0]
+				}
+				check(got, err)
+			}
+		}
+		for zone, minutes := range accepted {
+			text := form.text + zone
+			t.Run(form.typ+"/"+text, func(t *testing.T) {
+				want := form.want.Add(-time.Duration(minutes) * time.Minute)
+				read(t, text, func(got interface{}, err error) {
+					t.Helper()
+					if err != nil || !isEqualTime(got, want) {
+						t.Errorf("expected %v, got %v, %v", want, got, err)
+						return
+					}
+					if _, offset := got.(time.Time).Zone(); offset != minutes*60 {
+						t.Errorf("expected an offset of %d minutes, got %d seconds", minutes, offset)
+					}
+				})
+			})
+		}
+		for _, zone := range rejected {
+			text := form.text + zone
+			t.Run(form.typ+"/"+text, func(t *testing.T) {
+				read(t, text, func(got interface{}, err error) {
+					t.Helper()
+					if err == nil || !strings.Contains(err.Error(), "gopcxmlda: "+strconv.Quote(text)+" is not a valid xsd:"+form.typ) {
+						t.Errorf("expected an error quoting the text, got %v, %v", got, err)
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestReadRejectsZoneOffsetOutOfRange checks that an offset XML Schema doesn't allow in any
+// of the dateTime attributes of a response discards the whole response.
+func TestReadRejectsZoneOffsetOutOfRange(t *testing.T) {
+	const valid, invalid = "2026-03-01T12:30:00+14:00", "2026-03-01T12:30:00+15:00"
+	for name, times := range map[string][3]string{
+		"valid":     {valid, valid, valid},
+		"ReplyTime": {invalid, valid, valid},
+		"RcvTime":   {valid, invalid, valid},
+		"Timestamp": {valid, valid, invalid},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(soapEnvelope(`<ReadResponse ` + valueNamespaces + `>` +
+					`<ReadResult ReplyTime="` + times[0] + `" RcvTime="` + times[1] + `"/><RItemList>` +
+					`<Items ItemName="Plant/First"><Value xsi:type="xsd:int">1</Value></Items>` +
+					`<Items ItemName="Plant/Second" Timestamp="` + times[2] + `"><Value xsi:type="xsd:int">2</Value></Items>` +
+					`</RItemList></ReadResponse>`)))
+			})
+			defer ts.Close()
+			requestHandle, itemHandles := "r", []string{"1", "2"}
+			got, err := s.Read(context.Background(), []TItem{{ItemName: "Plant/First"}, {ItemName: "Plant/Second"}},
+				&requestHandle, &itemHandles, "", nil)
+			if name == "valid" {
+				if err != nil || len(got.Response.ItemList.Items) != 2 {
+					t.Errorf("expected both items, got %+v, %v", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), strconv.Quote(invalid)+" is not a valid xsd:dateTime") {
+				t.Errorf("expected an error quoting the text, got: %v", err)
+			}
+			if !reflect.DeepEqual(got, TRead{}) {
+				t.Errorf("expected no response, got %+v", got)
 			}
 		})
 	}
