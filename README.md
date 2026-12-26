@@ -340,8 +340,8 @@ against it.
 By default the server is asked to read the items after the write and to return their values
 (`ReturnValuesOnReply` is sent as true). Set the option `"ReturnValuesOnReply": false` to
 switch that off; the returned items then have no values. The option takes a `bool` or one of
-the strings `"true"`, `"false"`, `"1"` and `"0"`; anything else, also `nil`, is an error, and
-nothing is sent.
+the strings `"true"`, `"false"`, `"1"` and `"0"`, around which XML whitespace is ignored;
+anything else, also `nil`, is an error, and nothing is sent.
 
 With `ReturnValuesOnReply` true the specification says that the server returns `E_WRITEONLY`
 and a null value for a write-only item (section 3.4.1), so `Write` returns an

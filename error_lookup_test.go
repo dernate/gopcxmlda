@@ -84,8 +84,9 @@ func TestItemTextLookupRules(t *testing.T) {
 }
 
 // TestItemsGetTheTextOfTheirOwnResultID checks a response with a standard and a vendor code
-// (p. 22, section 2.6) that differ in the prefix only: "each of the ResultIDs points to one
-// verbose representation of the error", so neither item may get the text of the other one.
+// (p. 22, section 2.6) that differ in the prefix only: "QNames are equal only if the name and
+// the namespace are equal" (p. 24, section 2.7.1), so neither item may get the text of the
+// other one.
 func TestItemsGetTheTextOfTheirOwnResultID(t *testing.T) {
 	s := bodyServer(t, `<ReadResponse xmlns:da="http://opcfoundation.org/webservices/XMLDA/1.0/" xmlns:v="http://vendor.example/codes">`+
 		`<RItemList><Items ItemName="A" ResultID="da:E_RANGE"/><Items ItemName="B" ResultID="v:E_RANGE"/></RItemList>`+

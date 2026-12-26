@@ -844,7 +844,7 @@ type xmlSubscriptionPolledRefreshRequest struct {
 
 func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace string, ClientRequestHandle *string,
 	SubscriptionPingRate uint, options map[string]interface{}, ServerTime TServerTime) (string, error) {
-	// "At least one handle is required" (section 3.6.1), and an empty text is none.
+	// "at least one handle is required" (section 3.6.1), and an empty text is none.
 	if serverSubHandle == "" {
 		return "", errors.New("gopcxmlda: SubscriptionPolledRefresh needs a serverSubHandle")
 	}
