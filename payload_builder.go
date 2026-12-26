@@ -284,9 +284,9 @@ type xmlBrowseRequest struct {
 }
 
 func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string, namespace string, options TBrowseOptions) (string, error) {
-	// MaxElementsReturned is an xs:int.
-	if int64(options.MaxElementsReturned) > math.MaxInt32 {
-		return "", fmt.Errorf("gopcxmlda: MaxElementsReturned %d is out of range, must be at most %d",
+	// MaxElementsReturned is an xs:int, and a number of elements.
+	if options.MaxElementsReturned < 0 || int64(options.MaxElementsReturned) > math.MaxInt32 {
+		return "", fmt.Errorf("gopcxmlda: MaxElementsReturned %d is out of range, must be between 0 and %d",
 			options.MaxElementsReturned, math.MaxInt32)
 	}
 	body := xmlBrowseRequest{

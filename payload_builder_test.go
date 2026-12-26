@@ -574,12 +574,23 @@ func TestBrowseRejectsAnUnknownBrowseFilter(t *testing.T) {
 }
 
 // TestBrowseChecksTheRangeOfMaxElementsReturned pins down that MaxElementsReturned, an
-// xs:int (p. 92, WSDL), is limited to math.MaxInt32.
+// xs:int (p. 92, WSDL), is limited to 0, which means no limit (p. 70, section 3.8.1), to
+// math.MaxInt32.
 func TestBrowseChecksTheRangeOfMaxElementsReturned(t *testing.T) {
 	crh := "crh1"
 	payload, err := buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: math.MaxInt32})
 	if err != nil || !strings.Contains(payload, `MaxElementsReturned="2147483647"`) {
 		t.Errorf("expected math.MaxInt32 to be sent, got %v, %s", err, payload)
+	}
+	payload, err = buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: 0})
+	if err != nil || !strings.Contains(payload, `MaxElementsReturned="0"`) {
+		t.Errorf("expected 0 to be sent, got %v, %s", err, payload)
+	}
+	for _, negative := range []int{-1, math.MinInt32} {
+		_, err = buildBrowsePayload(testServer(), &crh, "", "ns1", TBrowseOptions{MaxElementsReturned: negative})
+		if err == nil || !strings.Contains(err.Error(), "MaxElementsReturned "+strconv.Itoa(negative)) {
+			t.Errorf("%d: expected an error naming MaxElementsReturned, got %v", negative, err)
+		}
 	}
 	if strconv.IntSize == 32 {
 		t.Skip("an int can't exceed math.MaxInt32")

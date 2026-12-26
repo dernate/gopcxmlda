@@ -167,7 +167,7 @@ for {
 
 `Browse` returns an error without contacting the server if `BrowseFilter` is not `"all"`,
 `"branch"`, `"item"` (case-sensitive) or empty, which leaves it to the server's default,
-`"all"`, or if `MaxElementsReturned` exceeds `math.MaxInt32`.
+`"all"`, or if `MaxElementsReturned` is negative or exceeds `math.MaxInt32`.
 
 A server need not support continuation points. If `MoreElements` is `"true"` or `"1"` while
 `ContinuationPoint` is empty, the server left elements out and the result can't be continued:

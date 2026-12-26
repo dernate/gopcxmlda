@@ -288,8 +288,8 @@ type TBrowseOptions struct {
 	ClientRequestHandle string
 	// ContinuationPoint of the previous response, to continue a truncated browse.
 	ContinuationPoint string
-	// MaxElementsReturned is the most elements the server may return, 0 for no limit. A value
-	// over math.MaxInt32 is an error, and nothing is sent.
+	// MaxElementsReturned is the most elements the server may return, 0 for no limit. A
+	// negative value or one over math.MaxInt32 is an error, and nothing is sent.
 	MaxElementsReturned int
 	// BrowseFilter is "all", "branch" or "item", case-sensitive, or empty for the server's
 	// default, "all". Any other value is an error, and nothing is sent.

@@ -205,6 +205,10 @@ func TestInvalidArgumentsNeverReachTheServer(t *testing.T) {
 			_, err := s.Browse(ctx, "", crh(), "", TBrowseOptions{BrowseFilter: "Branch"})
 			return err
 		},
+		"Browse negative MaxElementsReturned": func() error {
+			_, err := s.Browse(ctx, "", crh(), "", TBrowseOptions{MaxElementsReturned: -1})
+			return err
+		},
 		"Write nil request handle":      func() error { _, err := s.Write(ctx, items, nil, noHandles(), "", nil); return err },
 		"Write mismatched item handles": func() error { _, err := s.Write(ctx, items, crh(), oneHandle(), "", nil); return err },
 		"Write nil value": func() error {

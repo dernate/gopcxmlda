@@ -273,7 +273,7 @@ func (s *Server) Read(ctx context.Context, items []TItem, ClientRequestHandle *s
 // - itemPath (string): The ItemPath of the starting element (not its ItemName).
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - namespace (string): The namespace to use for the request.
-// - options (TBrowseOptions): The options to use for the request. An unknown BrowseFilter or a MaxElementsReturned over math.MaxInt32 is an error, and nothing is sent.
+// - options (TBrowseOptions): The options to use for the request. An unknown BrowseFilter or a MaxElementsReturned that is negative or over math.MaxInt32 is an error, and nothing is sent.
 //
 // Returns:
 // - (TBrowse): The browse response as a TBrowse struct.
