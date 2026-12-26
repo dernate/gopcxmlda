@@ -21,7 +21,9 @@ const xsiNamespace = "http://www.w3.org/2001/XMLSchema-instance"
 // maxValueDepth is the number of levels a value may nest: a <Value> is the first level,
 // the elements of an ArrayOfAnyType are one level below it. Real OPC values nest one or
 // two. Decoding recurses once per level, so without a limit a response could overflow
-// the goroutine stack - a fatal error that no caller can recover from.
+// the goroutine stack - a fatal error that no caller can recover from. Writing has the same
+// limit, so that what is sent can be read back. It stops a slice that contains itself, too,
+// as an ArrayOfAnyType; for every other type, see hasOwnText.
 const maxValueDepth = 64
 
 // findTypeAttr locates the xsi:type attribute among attrs by name, rather than
@@ -714,14 +716,14 @@ func valueIsArrayOrSlice(value interface{}) bool {
 // an unsupported Go type, since building a Write payload from it would otherwise fail deep
 // inside XML marshalling with a much less useful error. A nil Value.Value is an error
 // even if Value.Type is set: a Write always has to supply a value, and there is none. So is
-// a value that can't be rendered as the set Value.Type at all, see checkValueKind, and a
-// number that is out of range for its integer type.
+// a value that can't be rendered as the set Value.Type at all, and a number that doesn't fit
+// its type, see checkValueKind.
 //
 // The inferred types of Go integers are: int8 byte, uint8 unsignedByte, int16 short,
 // uint16 unsignedShort, int and int32 int, uint and uint32 unsignedInt, int64 long, uint64
-// unsignedLong; a slice gets the matching ArrayOf* type, except []uint8, which is
-// base64Binary. int and unsignedInt are 32-bit, so an int or uint that needs more is an
-// error: pass it as int64 or uint64.
+// unsignedLong; a slice gets the matching ArrayOf* type, except []uint8 and named
+// types of it, which are base64Binary. int and unsignedInt are 32-bit, so an int or uint that
+// needs more is an error: pass it as int64 or uint64.
 func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 	items = append([]TItem(nil), items...)
 	for i := range items {
@@ -733,7 +735,7 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 			}
 			items[i].Value.Type = item
 		}
-		if err := checkValueKind(items[i].Value.Type, items[i].Value.Value); err != nil {
+		if err := checkValueKind(items[i].Value.Type, items[i].Value.Value, 1); err != nil {
 			return nil, fmt.Errorf("gopcxmlda: item %d (%q): %w", i, items[i].ItemName, err)
 		}
 	}
@@ -741,21 +743,25 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 }
 
 // checkValueKind returns an error if value can't be rendered as typ at all, such as a
-// pointer or a slice as an int, or a single value as an array, or if a number in it is out
-// of range for its integer type. It deliberately doesn't check whether the Go type
+// pointer or a slice as an int, or a single value as an array, or if a number in it doesn't
+// fit its type, see checkNumberFits. It deliberately doesn't check whether the Go type
 // matches typ any further: setting Value.Type is how callers force a type, e.g. to send an
 // int as double.
-func checkValueKind(typ string, value interface{}) error {
+// depth is the value's own nesting level; a value deeper than maxValueDepth is an error.
+func checkValueKind(typ string, value interface{}, depth int) error {
 	if !strings.HasPrefix(typ, "ArrayOf") {
 		if err := checkScalarKind(typ, value); err != nil {
 			return err
 		}
-		return checkIntegerRange(typ, value)
+		return checkNumberFits(typ, value)
 	}
 	if !valueIsArrayOrSlice(value) {
 		return fmt.Errorf("a value of type %T can't be written as %s, which takes a slice", value, typ)
 	}
 	rv := reflect.ValueOf(value)
+	if typ == "ArrayOfAnyType" && rv.Len() > 0 && depth >= maxValueDepth {
+		return fmt.Errorf("the value nests more than %d levels deep", maxValueDepth)
+	}
 	for i := 0; i < rv.Len(); i++ {
 		elem := rv.Index(i).Interface()
 		// The element's type as xmlWriteValue determines it.
@@ -772,9 +778,10 @@ func checkValueKind(typ string, value interface{}) error {
 		}
 		var err error
 		if strings.HasPrefix(elemType, "ArrayOf") {
-			err = checkValueKind(elemType, elem)
-		} else {
-			err = checkIntegerRange(elemType, elem)
+			err = checkValueKind(elemType, elem, depth+1)
+		} else if err = checkScalarKind(elemType, elem); err == nil {
+			// Only now, as it formats elem with fmt, see hasOwnText.
+			err = checkNumberFits(elemType, elem)
 		}
 		if err != nil {
 			return fmt.Errorf("element %d: %w", i, err)
@@ -783,10 +790,18 @@ func checkValueKind(typ string, value interface{}) error {
 	return nil
 }
 
-// checkIntegerRange returns an error if typ is one of the integer types and value would be
-// written as an integer outside of its range (p. 23, section 2.7.1). A string is the caller's
-// own text and isn't checked.
-func checkIntegerRange(typ string, value interface{}) error {
+// checkNumberFits returns an error if value is a number that typ, one of the integer types or
+// float, doesn't have (p. 23, section 2.7.1): an integer out of range, for an integer type also
+// a fraction, an infinity or NaN, and for float a finite number that rounds to an infinity. A
+// string is the caller's own text and isn't checked.
+func checkNumberFits(typ string, value interface{}) error {
+	rv := reflect.ValueOf(value)
+	if typ == "float" && rv.CanFloat() {
+		if f := rv.Float(); !math.IsInf(f, 0) && math.IsInf(float64(float32(f)), 0) {
+			return fmt.Errorf("%v is out of range for float (at most %v in either direction); pass it without setting Value.Type "+
+				"to send it as double", f, float32(math.MaxFloat32))
+		}
+	}
 	var lowest int64
 	var highest uint64
 	hint := ""
@@ -810,7 +825,7 @@ func checkIntegerRange(typ string, value interface{}) error {
 	default:
 		return nil
 	}
-	if reflect.ValueOf(value).Kind() == reflect.String {
+	if rv.Kind() == reflect.String {
 		return nil
 	}
 	text, err := formatXsdScalar(typ, value)
@@ -818,7 +833,17 @@ func checkIntegerRange(typ string, value interface{}) error {
 		return nil // reported when the value is marshalled
 	}
 	number, ok := new(big.Int).SetString(text, 10)
-	if !ok || number.Cmp(big.NewInt(lowest)) >= 0 && number.Cmp(new(big.Int).SetUint64(highest)) <= 0 {
+	if !ok {
+		switch value.(type) {
+		case *big.Float, *big.Rat:
+		default:
+			if !rv.CanFloat() {
+				return nil // not a number, so nothing is known about its text
+			}
+		}
+		return fmt.Errorf("a value of type %T can't be written as %s: its text %q is not an integer literal", value, typ, text)
+	}
+	if number.Cmp(big.NewInt(lowest)) >= 0 && number.Cmp(new(big.Int).SetUint64(highest)) <= 0 {
 		return nil
 	}
 	// A Go int or uint is inferred as int or unsignedInt, although it may hold more.
@@ -829,15 +854,28 @@ func checkIntegerRange(typ string, value interface{}) error {
 	return fmt.Errorf("%s is out of range for %s (%d to %d)%s", text, typ, lowest, highest, hint)
 }
 
+// hasOwnText reports whether value defines its own text form, e.g. a *big.Int, which fmt then
+// uses. fmt walks any other slice, array, map, struct or pointer to one by itself, without a
+// limit: one that contains itself, or is nested very deep, overflows the goroutine stack, a
+// fatal error that no caller can recover from. So such a value must not get to fmt.
+func hasOwnText(value interface{}) bool {
+	switch value.(type) {
+	case fmt.Formatter, fmt.Stringer, error:
+		return true
+	}
+	return false
+}
+
 // checkScalarKind is checkValueKind for a single value, i.e. for a typ other than ArrayOf*
 // or for an array element. The acceptance of types with their own text form only takes
 // effect for a typ other than ArrayOf*: array elements must have a type that
 // getOpcXmlDaType knows, and a slice type with a String method, like net.IP, is a slice.
+// Only base64Binary takes a slice, a []byte or a named type of it.
 func checkScalarKind(typ string, value interface{}) error {
 	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array:
-		if _, ok := value.([]byte); ok && typ == "base64Binary" {
+		if _, ok := asBytes(value); ok && typ == "base64Binary" {
 			return nil
 		}
 	case reflect.Ptr, reflect.Map, reflect.Struct, reflect.Chan, reflect.Func, reflect.UnsafePointer:
@@ -849,14 +887,25 @@ func checkScalarKind(typ string, value interface{}) error {
 			return nil
 		case *time.Time:
 			// Its String method doesn't return an XML Schema form.
-		case fmt.Formatter, fmt.Stringer, error:
-			// The value defines its own text form, e.g. a *big.Int.
-			return nil
+		default:
+			if hasOwnText(value) {
+				return nil
+			}
 		}
 	default:
 		return nil
 	}
 	return fmt.Errorf("a value of type %T can't be written as %s", value, typ)
+}
+
+// asBytes returns value as a []byte if it is one or of a named type of it, like
+// json.RawMessage.
+func asBytes(value interface{}) ([]byte, bool) {
+	rv := reflect.ValueOf(value)
+	if rv.Kind() != reflect.Slice || rv.Type().Elem() != reflect.TypeOf(byte(0)) {
+		return nil, false
+	}
+	return rv.Bytes(), true
 }
 
 func getOpcXmlDaType(value interface{}) (string, error) {
@@ -865,7 +914,7 @@ func getOpcXmlDaType(value interface{}) (string, error) {
 	}
 	// A []byte is sent as a single base64Binary value: the specification explicitly
 	// excludes ArrayOfUnsignedByte, as base64 is the more efficient encoding for bytes.
-	if _, ok := value.([]byte); ok {
+	if _, ok := asBytes(value); ok {
 		return "base64Binary", nil
 	}
 	var arrayType bool

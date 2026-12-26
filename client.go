@@ -64,18 +64,26 @@ func resolveRequestAndItemHandles(namespace string, ClientRequestHandle *string,
 	return namespace, nil
 }
 
+// localeID returns the Server's LocaleID. A nil Server has none; it is left for send to
+// reject.
+func (s *Server) localeID() string {
+	if s == nil {
+		return ""
+	}
+	return s.LocaleID
+}
+
 // withLocaleID returns options with the Server's LocaleID added, unless it is empty or
 // options already has a "LocaleID" of its own. The caller's map is not modified. The
 // server keeps no locale between calls, so each request has to ask for it.
 func (s *Server) withLocaleID(options map[string]interface{}) map[string]interface{} {
-	// A nil Server is left for send to reject.
-	if s == nil || s.LocaleID == "" {
+	if s.localeID() == "" {
 		return options
 	}
 	if _, ok := options["LocaleID"]; ok {
 		return options
 	}
-	return mergeOptions(options, map[string]interface{}{"LocaleID": s.LocaleID})
+	return mergeOptions(options, map[string]interface{}{"LocaleID": s.localeID()})
 }
 
 // GenerateClientHandles generates a random ClientRequestHandle and a specified number of ClientItemHandles.
@@ -170,13 +178,15 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // The keys of the options map are sent verbatim as attributes of the request's <Options>
 // element (the exception is "MaxAge", see below), apart from XML whitespace around a key,
 // which is trimmed; a key that is empty then is left out, and two keys that are equal then
-// are an error. Otherwise only their form is checked, see Server. The attributes
+// are an error. So is a value that is nil (except for the "MaxAge" of Read) or a slice, map,
+// struct or pointer without a text form of its own, such as a String method. Otherwise only
+// their form is checked, see Server. The attributes
 // of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
 // "ReturnAllItems", "ReturnValuesOnReply", "ItemPath" or "ReqType", does not set the
 // request attribute of that name. A RequestDeadline may be passed as a time.Time; it is
-// sent as an xsd:dateTime in UTC.
+// sent as an xsd:dateTime in UTC. A year outside 0 to 9999 is an error.
 //
 // This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
 // The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. A
@@ -303,10 +313,23 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 //
 // ReturnValuesOnReply is always sent as true.
 //
-// A number outside the range of its integer type (byte, short, int, long and their unsigned
-// forms), inferred or set, single value or array element, is an error, and nothing is sent.
-// A Go int or uint is inferred as int or unsignedInt, which are 32-bit; pass larger values as
-// int64 or uint64 (long, unsignedLong). Strings are not checked.
+// A number that doesn't fit its type, inferred or set, single value or array element, is an
+// error, and nothing is sent. What is checked depends on the type:
+//   - byte, short, int, long and their unsigned forms: a value of any Go type but a string whose
+//     text is an integer, e.g. a Go integer or a *big.Int, has to be in range. A Go float, a
+//     *big.Float and a *big.Rat also have to have such a text, so a fraction, an infinity and
+//     NaN are errors.
+//   - float: a finite Go float must not be beyond the range of float. Other types, e.g. a
+//     *big.Float or *big.Int, are not checked.
+//   - decimal: the text has to be a decimal literal, even that of a string.
+//
+// Everything else is sent in its text form unchecked, e.g. a string or a bool as int, or a type
+// with a String method returning "1.5". A Go int or uint is inferred as int or unsignedInt,
+// which are 32-bit; pass larger values as int64 or uint64 (long, unsignedLong).
+//
+// A time.Time is sent in its own zone, or in UTC if its zone offset is not a whole number of
+// minutes; a date then keeps its day, and its offset is cut to minutes. A zone offset beyond 14
+// hours is an error, as is a year outside 0 to 9999 unless it is sent as a time.
 //
 // Returns:
 // - (TWrite): The write result as a TWrite struct.
@@ -485,6 +508,9 @@ func (s *Server) SubscriptionCancel(ctx context.Context, serverSubHandle string,
 // call fails with a timeout. It is Server.Timeout (default 10 s) as of the first request,
 // when the Client is created, or the Timeout of a Client you supplied; a deadline of ctx
 // applies too.
+//
+// A HoldTime outside the years 0 to 9999, e.g. because of a huge hold offset, or a ServerTime
+// with a zone offset beyond 14 hours, is an error, and nothing is sent.
 //
 // With the zero TServerTime{} the request has no HoldTime, and the server then ignores the
 // WaitTime too: calls in a loop are not slowed down by the server.

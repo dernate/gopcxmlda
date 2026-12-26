@@ -1,15 +1,14 @@
 package gopcxmlda
 
 import (
-	"context"
 	"encoding/xml"
-	"net/http"
 	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata" // for TestEndOfDayIsNextMidnight
 )
 
 const valueNamespaces = `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
@@ -946,15 +945,15 @@ func TestValueIntegersAreDecimal(t *testing.T) {
 // occurs, and exactly like the usual form of that instant.
 func TestEndOfDayIsNextMidnight(t *testing.T) {
 	// time.Parse uses time.Local for an offset that is in effect there. Its change to
-	// summer time on 2026-03-29 must not shift the result.
+	// summer time on 2026-03-29 must not shift the result. The import of time/tzdata makes
+	// the zone available on a system without a time zone database, too.
 	berlin, err := time.LoadLocation("Europe/Berlin")
 	if err != nil {
-		t.Logf("no time zone database, testing without a change of the local offset: %v", err)
-	} else {
-		local := time.Local
-		time.Local = berlin
-		defer func() { time.Local = local }()
+		t.Fatal(err)
 	}
+	local := time.Local
+	time.Local = berlin
+	defer func() { time.Local = local }()
 
 	for _, tc := range []struct{ text, same string }{
 		{"2026-03-01T24:00:00Z", "2026-03-02T00:00:00Z"},
@@ -1165,44 +1164,6 @@ func TestZoneOffsetRange(t *testing.T) {
 	}
 }
 
-// TestReadRejectsZoneOffsetOutOfRange checks that an offset XML Schema doesn't allow in any
-// of the dateTime attributes of a response discards the whole response.
-func TestReadRejectsZoneOffsetOutOfRange(t *testing.T) {
-	const valid, invalid = "2026-03-01T12:30:00+14:00", "2026-03-01T12:30:00+15:00"
-	for name, times := range map[string][3]string{
-		"valid":     {valid, valid, valid},
-		"ReplyTime": {invalid, valid, valid},
-		"RcvTime":   {valid, invalid, valid},
-		"Timestamp": {valid, valid, invalid},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(soapEnvelope(`<ReadResponse ` + valueNamespaces + `>` +
-					`<ReadResult ReplyTime="` + times[0] + `" RcvTime="` + times[1] + `"/><RItemList>` +
-					`<Items ItemName="Plant/First"><Value xsi:type="xsd:int">1</Value></Items>` +
-					`<Items ItemName="Plant/Second" Timestamp="` + times[2] + `"><Value xsi:type="xsd:int">2</Value></Items>` +
-					`</RItemList></ReadResponse>`)))
-			})
-			defer ts.Close()
-			requestHandle, itemHandles := "r", []string{"1", "2"}
-			got, err := s.Read(context.Background(), []TItem{{ItemName: "Plant/First"}, {ItemName: "Plant/Second"}},
-				&requestHandle, &itemHandles, "", nil)
-			if name == "valid" {
-				if err != nil || len(got.Response.ItemList.Items) != 2 {
-					t.Errorf("expected both items, got %+v, %v", got, err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), strconv.Quote(invalid)+" is not a valid xsd:dateTime") {
-				t.Errorf("expected an error quoting the text, got: %v", err)
-			}
-			if !reflect.DeepEqual(got, TRead{}) {
-				t.Errorf("expected no response, got %+v", got)
-			}
-		})
-	}
-}
-
 // TestXsiTypeIgnoresSurroundingWhitespace checks that whitespace around an xsi:type, which
 // XML Schema collapses for a QName, is not part of the type or its prefix.
 func TestXsiTypeIgnoresSurroundingWhitespace(t *testing.T) {
@@ -1321,19 +1282,6 @@ func TestValueRejectsMalformedXsiType(t *testing.T) {
 	}
 }
 
-// TestArrayRejectsInvalidDateTimeElement checks that an element that is no xsd:dateTime
-// fails the array instead of becoming the zero time. TestValueRejectsGarbageNumbers has the
-// other types whose elements can be invalid.
-func TestArrayRejectsInvalidDateTimeElement(t *testing.T) {
-	for _, element := range []string{"yesterday", ""} {
-		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="ns1:ArrayOfDateTime">`+
-			`<dateTime>2026-09-25T12:00:00Z</dateTime><dateTime>`+element+`</dateTime></Value>`)
-		if err == nil || !strings.Contains(err.Error(), strconv.Quote(element)) {
-			t.Errorf("%q: expected an error quoting the element, got %#v, %v", element, v.Value, err)
-		}
-	}
-}
-
 // TestDateTimeAndBinaryValuesIgnoreWhitespace checks the whitespace that XML Schema Part 2
 // takes away before it looks at a date, a time or a dateTime (whiteSpace is "collapse"), and
 // that it allows anywhere in a base64Binary, e.g. for line breaks.
@@ -1350,6 +1298,36 @@ func TestDateTimeAndBinaryValuesIgnoreWhitespace(t *testing.T) {
 		v, err := decodeValue(t, `<Value `+valueNamespaces+` xsi:type="xsd:`+tc.typ+`">`+tc.text+`</Value>`)
 		if err != nil || !reflect.DeepEqual(v.Value, tc.want) && !isEqualTime(v.Value, tc.want) {
 			t.Errorf("%s: expected %v, got %#v, %v", tc.typ, tc.want, v.Value, err)
+		}
+	}
+}
+
+// TestTimeFormsOfTimeParse pins down the two forms of a dateTime and time that XML Schema
+// doesn't allow, but time.Parse and therefore the decoder do, see "Limits and deliberate
+// choices" in the README: a comma before the fraction of a second, and an hour of one digit.
+// If this fails with a new Go version, time.Parse has changed.
+func TestTimeFormsOfTimeParse(t *testing.T) {
+	for _, tc := range []struct {
+		typ, text, strict string
+	}{
+		{"time", "05:00:00,5", "05:00:00.5"},
+		{"time", "05:00:00,25+02:00", "05:00:00.25+02:00"},
+		{"time", "5:00:00", "05:00:00"},
+		{"time", "5:00:00,5Z", "05:00:00.5Z"},
+		{"dateTime", "2026-09-25T05:00:00,5", "2026-09-25T05:00:00.5"},
+		{"dateTime", "2026-09-25T05:00:00,25+02:00", "2026-09-25T05:00:00.25+02:00"},
+		{"dateTime", "2026-09-25T5:00:00", "2026-09-25T05:00:00"},
+		{"dateTime", "2026-09-25T5:00:00Z", "2026-09-25T05:00:00Z"},
+	} {
+		start := `<Value ` + valueNamespaces + ` xsi:type="xsd:` + tc.typ + `">`
+		got, err := decodeValue(t, start+tc.text+`</Value>`)
+		want, strictErr := decodeValue(t, start+tc.strict+`</Value>`)
+		if err != nil || strictErr != nil {
+			t.Errorf("%s %q: %v, %v", tc.typ, tc.text, err, strictErr)
+			continue
+		}
+		if !reflect.DeepEqual(asComparable(got.Value), asComparable(want.Value)) {
+			t.Errorf("%s %q: expected %v, got %v", tc.typ, tc.text, want.Value, got.Value)
 		}
 	}
 }

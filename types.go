@@ -18,8 +18,10 @@ import (
 // namespace and written values - has to be valid UTF-8 and may only contain characters XML
 // 1.0 can carry: tab, LF, CR and everything from U+0020 on except surrogates, U+FFFE and
 // U+FFFF. Otherwise the method returns an error and sends nothing. The keys of an options
-// map also have to be XML names, as they become attribute names; XML whitespace around them
-// is trimmed, see Read.
+// map also have to be XML names without a colon, as they become attribute names; XML
+// whitespace around them is trimmed, see Read. A namespace argument is the prefix the request gives the OPC XML-DA
+// namespace: it has to be an XML name without a colon, and none of SOAP-ENV, SOAP-ENC, xsi,
+// xsd, xml and xmlns, which are bound to other namespaces.
 //
 // Responses have to be UTF-8; another encoding is an error. The README says how a custom
 // Client can convert it.
@@ -249,7 +251,9 @@ type TItem struct {
 //
 // A QName value is kept as sent, including its prefix, which the server chooses.
 //
-// A response whose values nest more than 64 levels deep is discarded with an error.
+// A response whose values nest more than 64 levels deep is discarded with an error, and Write
+// returns an error for such a value. The value is the first level, the elements of an
+// ArrayOfAnyType are one level below it.
 //
 // For values the server transmits in a substitute type (date/time as dateTime,
 // duration as string), TItem.ValueTypeQualifier names the intended type.

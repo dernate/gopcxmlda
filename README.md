@@ -14,6 +14,11 @@ Supported OPC-XML-DA Methods:
 - [x] SubscriptionCancel
 - [x] GetProperties
 
+### Versions and support
+Only the latest release gets fixes, including security fixes; older release lines are not
+patched. Please report security problems privately, through "Report a vulnerability" in the
+[Security tab](https://github.com/dernate/gopcxmlda/security) of the repository on GitHub, not
+in a public issue.
 
 ## Usage
 
@@ -73,6 +78,11 @@ values) has to be valid UTF-8 and may only contain characters XML 1.0 can carry:
 CR and everything from U+0020 on except surrogates, U+FFFE and U+FFFF. Otherwise the method
 returns an error and sends nothing, instead of sending U+FFFD in place of the character. A
 string with arbitrary bytes can be written as `[]byte`, which is sent as `base64Binary`.
+
+The `namespace` argument of the methods is the prefix that the request gives the OPC XML-DA
+namespace (`ns0` if it is empty). It has to be an XML name without a colon, and none of
+`SOAP-ENV`, `SOAP-ENC`, `xsi`, `xsd`, `xml` and `xmlns`, which are bound to other namespaces;
+otherwise the method returns an error and sends nothing.
 
 ### Redirects
 Redirects are not followed: if the server answers with one, the call returns an error that
@@ -206,7 +216,8 @@ server has already acted by then: the values are written, the subscription is cr
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
 verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`,
 see below). XML whitespace around a key is trimmed; a key that is empty then is left out,
-and two keys that are equal then are an error. A key has to be an XML name (no space, quote
+and two keys that are equal then are an error. A value is sent in its text form; `nil` and a slice, map,
+struct or pointer without a `String` method (or one like it) are errors. A key has to be an XML name without a colon (no space, quote
 or `<` within it, for example), and values follow [Text in requests](#text-in-requests); which attribute a key names is not checked.
 The attributes the specification defines there are
 `ReturnErrorText`, `ReturnDiagnosticInfo`, `ReturnItemTime`, `ReturnItemPath`,
@@ -224,7 +235,7 @@ takes precedence; an empty string there is sent as it is and asks for the invari
 and `GetProperties` can't ask for the invariant locale.
 
 A `RequestDeadline` may be passed as a `time.Time`; it is sent as an
-`xsd:dateTime` in UTC.
+`xsd:dateTime` in UTC. A year outside 0 to 9999 is an error, and nothing is sent.
 
 With `"ReturnDiagnosticInfo": true` the server is asked for verbose, server-specific
 diagnostic information, which each returned item carries in `TItem.DiagnosticInfo`.
@@ -267,6 +278,10 @@ if errors.As(err, &opcErr) {
 fmt.Println(readResponse.ItemResults())
 ```
 
+The option also takes a `time.Duration`, which is cut to whole milliseconds. A negative one is
+an error, even one of less than a millisecond, as is every value outside 0 to `math.MaxInt32`
+milliseconds.
+
 Omitting `MaxAge` at both levels means the same as `0` per the specification, but leaves
 it to the server to actually implement that default.
 
@@ -301,19 +316,27 @@ error without contacting the server. Keep this in mind when writing back values 
 Without a `Value.Type`, `Write` infers the type from the Go type of `Value.Value` (e.g.
 `int` for an `int`, `ArrayOfDouble` for a `[]float64`). Set `Value.Type` to force another
 one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array of
-`decimal` elements. A value returned by `Read` is written back in its own type if its
-`Type` is kept, except for the elements of an `ArrayOfAnyType`: only their Go values are
-kept, so a `byte` element is written as `short`, `unsignedByte` as `unsignedShort`,
-`unsignedInt` as `unsignedLong`, `decimal` as `double`, `date` and `time` as `dateTime`,
-`duration` and `QName` as `string`, and a nested array as a nested `ArrayOfAnyType`; a
-null element makes `Write` return an error. Infinities and NaN can be written as `float`
-or `double`, but are an error for `decimal`, which has no such values. A `float32` or
-`float64` is sent as `decimal` in fixed-point notation; any other value has to come out as
-a plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named
-float type holding 1e6 is an error too. A string may omit the digits before
-or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given. A `time.Time` is sent as
-`dateTime`, or with `Type: "date"` or `Type: "time"` as only its date or time of day, each
-with its zone.
+`decimal` elements. A value returned by `Read` is written back in its own type if its `Type`
+is kept, except for the elements of an `ArrayOfAnyType`: only their Go values are kept, so a
+`byte` element is written as `short`, `unsignedByte` as `unsignedShort`, `unsignedInt` as
+`unsignedLong`, `decimal` as `double`, `date` and `time` as `dateTime`, `duration` and
+`QName` as `string`, and a nested array as a nested `ArrayOfAnyType`; a null element makes
+`Write` return an error. Infinities and NaN can be written as `float` or `double`, but are
+an error for `decimal` and the integer types, which have no such values. A `float32` or
+`float64` is sent as `decimal` in fixed-point notation; any other value has to come out as a
+plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named float
+type holding 1e6 is an error too. An integer type is just as strict with a `*big.Rat`, a
+`*big.Float` or a named float type: its text has to be an integer literal. That of a
+`*big.Rat` never is, not even of a whole one (`4/1`), nor is that of a whole `*big.Float`
+with an exponent (`1e+06`). A string may omit the digits before or after the point (`".5"`,
+`"5."`) and have surrounding whitespace; it is sent as given.
+
+A `time.Time` is sent as `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date
+or time of day, each with its zone. A zone offset in XML has no seconds. A time whose offset
+does, such as the historical local mean time +00:53:28, is therefore sent as the same instant
+in UTC. A `date` is no instant: it keeps its day, with the offset cut to minutes. `Write`
+returns an error without contacting the server for a zone offset beyond 14 hours in either
+direction and, except for a `time`, which has no year, for a year outside 0 to 9999.
 
 A string value, like every other text, has to be one XML can carry, see
 [Text in requests](#text-in-requests).
@@ -324,10 +347,14 @@ inferred or set: `byte` is -128 to 127, `unsignedByte` 0 to 255, `short`, `int` 
 are the signed 16-, 32- and 64-bit integers, `unsignedShort`, `unsignedInt` and
 `unsignedLong` the unsigned ones. Go's `int` and `uint` are inferred as `int` and
 `unsignedInt`, which are 32-bit; pass larger values as `int64` or `uint64`, which are sent
-as `long` and `unsignedLong`. Strings are sent as given and their range is not checked.
-There is no `ArrayOfUnsignedByte` in OPC XML-DA, which carries bytes as `base64Binary`
-(section 2.7.1), so the library doesn't know it as an array type: a `[]int{300}` with that
-`Type` is sent under that name with `int` elements, checked against the range of `int` only.
+as `long` and `unsignedLong`. A fraction for an integer type is an error too, as is a finite
+`float64` beyond the range of `float` (about ±3.4e38) with `Type: "float"`; within it, the
+server gets more digits than a `float` holds and rounds. A negative zero is sent as `0` in
+the unsigned types. Strings are sent as given: neither their range nor their form is
+checked, except for `decimal`. There is no `ArrayOfUnsignedByte` in OPC XML-DA, which
+carries bytes as `base64Binary` (section 2.7.1), so the library doesn't know it as an array
+type: a `[]int{300}` with that `Type` is sent under that name with `int` elements, checked
+against the range of `int` only.
 
 `Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
 without contacting the server if the value can't be sent as that type at all: a pointer,
@@ -336,12 +363,14 @@ a `*big.Int`), a slice for a type other than `ArrayOf...` (except a `[]byte` for
 `base64Binary`), or a single value for an `ArrayOf...` type. Own text forms count for single
 values only: array elements must be of the basic Go types or `time.Time`, not named types (a
 `[]*big.Int` as `ArrayOfDecimal` fails with "unknown type"; in an `ArrayOfAnyType` an element
-may also be a slice), and a slice type with a `String` method, such as `net.IP`, counts as a
-slice, so it is rejected for a scalar type.
+may also be a slice), and a slice type with a `String` method counts as a slice, so it is
+rejected for a scalar type. A named type of `[]byte`, such as `json.RawMessage` or `net.IP`,
+is treated like a `[]byte`: it is sent as `base64Binary`, not as its text.
 
 To write values of different types as one array, set `Type: "ArrayOfAnyType"` with a
 `[]interface{}`. Each element is sent in the type inferred from its Go type; an element
-may be a slice itself, a nested `[]interface{}` is sent as a nested `ArrayOfAnyType`.
+may be a slice itself, a nested `[]interface{}` is sent as a nested `ArrayOfAnyType`, up to
+the [limit for nesting](#nesting-of-values).
 
 ### Subscribe
 ```go
@@ -416,7 +445,8 @@ if _, err := s.SubscriptionCancel(context.Background(), serverSubHandle, "ns1", 
 The third argument of `SubscriptionPolledRefresh` is a hold offset in milliseconds, not the
 ping rate of `Subscribe`: it is added to `TServerTime.ServerTime` (or, with
 `UseClientTime`, to the client's clock) to form the absolute `HoldTime`. Use the
-`ReplyTime` of the previous response. `WaitTime` is always 500 ms and `ReturnAllItems`
+`ReplyTime` of the previous response. A `HoldTime` that a `dateTime` can't express (see
+[Write](#write)) is an error, and nothing is sent. `WaitTime` is always 500 ms and `ReturnAllItems`
 false. The HTTP timeout (`Server.Timeout`, default 10 s, applied when the client is first
 created) must be longer than the hold offset plus 500 ms plus the network round trip.
 
@@ -425,8 +455,16 @@ With a zero `TServerTime{}` no `HoldTime` is sent. The specification says for th
 request back or to wait for changes, so pace a polling loop yourself or pass a time.
 
 So keep the previous `ReplyTime` when a call failed or the reply carried none. Passing the
-zero time on instead sends no `HoldTime`: the server then ignores `WaitTime` and answers at
-once, and the loop is no longer throttled.
+zero time on instead sends no `HoldTime`: by the specification the server then ignores
+`WaitTime` and answers at once, and the loop is no longer throttled. Servers have been seen
+that wait the 500 ms all the same when nothing has changed, so rely on neither.
+
+`ReplyTime` and `ReceiveTime` are returned as the server sent them, with the zone it named.
+Don't take them for the current time: servers have been seen that send them one or two
+hours off, apparently a local time marked as UTC, while the `Timestamp` of their items is
+right. As `TServerTime.ServerTime` the `ReplyTime` is still the right choice, since the
+server compares the `HoldTime` with the same clock. `UseClientTime` needs the two clocks to
+agree, so it can't be relied on with such a server.
 
 ### GetProperties
 ```go
@@ -461,6 +499,8 @@ A returned `TProperties.Name` carries whatever prefix the server chose
 (`ns1:accessRights` or `accessRights`), so compare the local name.
 
 ### Errors
+Every method returns an error, and doesn't panic, when it is called on a nil `*Server`.
+
 A SOAP fault is returned as `*SoapFaultError`, even if it has no faultcode. A response with
 neither a SOAP fault nor the response element of the called operation, such as the login
 page of a proxy, is an error too, and nothing of it is returned.
@@ -513,7 +553,9 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
   digit separators (`1_000`), hexadecimal floats (`0x1p4`) and `Infinity`, `inf` and `nan`
   in any letter case; `decimal` also takes exponents, `INF` and `NaN`, so it can be an
   infinity or NaN. Booleans may also be `True`, `TRUE`, `T`, `t`, `False`, `FALSE`, `F` or
-  `f`.
+  `f`. A `dateTime` or `time` may have a comma before the fraction of a second (`05:00:00,5`)
+  and an hour of one digit (`5:00:00`), because Go's `time.Parse` accepts both. This is not
+  made stricter on purpose: that could discard the responses of real servers.
 - A single value is not checked against the range of its declared type, only against that
   of the Go type: `byte` 128 is read as `int16(128)`, `unsignedByte` 256 as `uint16(256)`,
   `unsignedInt` 4294967296 as a `uint64` and, on 64-bit platforms, `int` 2147483648 as an
@@ -532,6 +574,21 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
   with neither `xsi:type` nor `xsi:nil="true"`, even an empty one.
 - Child elements inside a single value or an array element of a simple type are skipped
   together with their text: the string `a<x>5</x>b` is read as `ab`.
+
+### Nesting of values
+- A value may nest at most 64 levels deep, in both directions: the value itself is the first
+  level, and the elements of an `ArrayOfAnyType`, single values as well as arrays, are one
+  level below it. The elements of a typed array such as `ArrayOfInt` don't count.
+- A response with a value that nests deeper is discarded with an error. For such a value,
+  `Write` returns an error without contacting the server; a slice that contains itself is one,
+  too.
+- The limit is one of depth, not of size, when writing. A value whose slices share their
+  children, e.g. `n = []interface{}{n, n}` repeated level by level, doubles with each level and
+  can take arbitrarily long and much memory well below the limit. The library doesn't detect
+  that.
+- An array within an `ArrayOfAnyType` is read as a `[]interface{}` and written back as an
+  `ArrayOfAnyType` itself, whose elements then do count. A typed array read on the last level
+  can therefore not be written back, unless it is empty.
 
 ### What requests can't express
 - `Write` sends a `time.Time` with `Type: "date"` or `"time"`, and a `duration`, with that
@@ -565,7 +622,8 @@ matches: `gopcxmlda.SameResultID(fault.FaultCode, "E_NOSUBSCRIPTION")`.
 - **Redirects:** the HTTP client that the library creates doesn't follow them, see
   [Redirects](#redirects).
 - **Responses:** limited in size (`Server.MaxResponseBytes`, see
-  [Response size](#response-size)), and a value may nest at most 64 levels deep. A
+  [Response size](#response-size)), and a value may nest at most 64 levels deep (see
+  [Nesting of values](#nesting-of-values)). A
   response beyond either limit is discarded with an error. The size limit doesn't bound the
   memory used: at the default, a hostile response can still demand close to 1 GB. Set a
   lower limit if the process has a memory budget.
@@ -603,10 +661,10 @@ The items the live tests use differ per server and can be set in the environment
 | Variable | Used by |
 |---|---|
 | `OPC_URL` | all live tests (required; the tests are skipped without it) |
-| `OPC_READ_ITEMS` | `TestLiveRead` |
+| `OPC_READ_ITEMS` | `TestLiveRead`, `TestLiveWithoutLocaleID` |
 | `OPC_BROWSE_ITEM` | `TestLiveBrowse` (ItemName of the starting element) |
 | `OPC_PROPERTY_ITEMS` | `TestLiveGetProperties` |
-| `OPC_SUBSCRIBE_ITEMS` | `TestLiveSubscribe` |
+| `OPC_SUBSCRIBE_ITEMS` | `TestLiveSubscribe`, `TestLivePolledRefreshWithoutHoldTime` |
 | `OPC_WRITE_ITEM` | `TestLiveWrite` |
 | `OPC_WRITE_EXPECT_REJECT` | `TestLiveWrite`: `1` if `OPC_WRITE_ITEM` is read-only and the server must reject the write |
 

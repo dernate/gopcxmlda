@@ -12,10 +12,11 @@
 //
 // The items the read-only tests use can be set per server (comma-separated lists):
 //
-//	OPC_READ_ITEMS       items for TestLiveRead
+//	OPC_READ_ITEMS       items for TestLiveRead and TestLiveWithoutLocaleID
 //	OPC_BROWSE_ITEM      element (ItemName) TestLiveBrowse starts at
 //	OPC_PROPERTY_ITEMS   items for TestLiveGetProperties
-//	OPC_SUBSCRIBE_ITEMS  items for TestLiveSubscribe (sampled every 1000 ms)
+//	OPC_SUBSCRIBE_ITEMS  items for TestLiveSubscribe and
+//	                     TestLivePolledRefreshWithoutHoldTime (sampled every 1000 ms)
 //
 // Unset variables fall back to the defaults below.
 //
@@ -110,9 +111,14 @@ func TestLiveGetStatus(t *testing.T) {
 	t.Logf("Status: %+v", status)
 }
 
+// liveReadItems returns the items of OPC_READ_ITEMS or the defaults.
+func liveReadItems() []TItem {
+	return liveItems("OPC_READ_ITEMS", "Loc/Wec/Plant1/P", "Loc/Wec/Plant1/Log/Wecstd/Rep/Val-1", "Loc/Wec/Plant1/Status/St")
+}
+
 func TestLiveRead(t *testing.T) {
 	s := liveServer(t, 10*time.Second)
-	items := liveItems("OPC_READ_ITEMS", "Loc/Wec/Plant1/P", "Loc/Wec/Plant1/Log/Wecstd/Rep/Val-1", "Loc/Wec/Plant1/Status/St")
+	items := liveReadItems()
 	options := map[string]interface{}{
 		"ReturnItemTime": true,
 		"ReturnItemPath": true,
@@ -126,6 +132,36 @@ func TestLiveRead(t *testing.T) {
 	}
 	assertNoFailedItems(t, r.ItemResults())
 	t.Logf("Read: %+v", r)
+}
+
+// TestLiveWithoutLocaleID checks that the server answers requests that name no locale. An
+// empty Server.LocaleID sends no LocaleID attribute at all, which the specification allows:
+// the server then answers in its default locale.
+func TestLiveWithoutLocaleID(t *testing.T) {
+	s := liveServer(t, 10*time.Second)
+	s.LocaleID = ""
+	ctx := context.Background()
+
+	var statusHandle string
+	status, err := s.GetStatus(ctx, &statusHandle, "")
+	if err != nil {
+		t.Fatalf("GetStatus without a LocaleID: %v", err)
+	}
+	t.Logf("GetStatus without a LocaleID: ServerState %q, RevisedLocaleID %q",
+		status.Response.Result.ServerState, status.Response.Result.RevisedLocaleID)
+
+	items := liveReadItems()
+	var readHandle string
+	var itemHandles []string
+	r, err := s.Read(ctx, items, &readHandle, &itemHandles, "", map[string]interface{}{"ReturnErrorText": true})
+	if err != nil {
+		t.Fatalf("Read without a LocaleID: %v", err)
+	}
+	assertNoFailedItems(t, r.ItemResults())
+	if got := len(r.Response.ItemList.Items); got != len(items) {
+		t.Errorf("Read without a LocaleID: expected %d items, got %d", len(items), got)
+	}
+	t.Logf("Read without a LocaleID: %d items, RevisedLocaleID %q", len(r.Response.ItemList.Items), r.Response.Result.RevisedLocaleID)
 }
 
 func TestLiveBrowse(t *testing.T) {
@@ -167,11 +203,9 @@ func TestLiveGetProperties(t *testing.T) {
 	t.Logf("GetProperties: %+v", p)
 }
 
-// TestLiveSubscribe subscribes, polls a few refreshes and cancels. Subscribing only
-// creates server-side subscription state; no process value is written.
-func TestLiveSubscribe(t *testing.T) {
-	s := liveServer(t, 30*time.Second)
-	ctx := context.Background()
+// liveSubscribeItems returns the items of OPC_SUBSCRIBE_ITEMS, sampled every 1000 ms, or
+// the defaults.
+func liveSubscribeItems() []TItem {
 	items := []TItem{
 		{ItemName: "Loc/Wec/Plant1/Vane", EnableBuffering: true, RequestedSamplingRate: 3000},
 		{ItemName: "Loc/Wec/Plant1/P", EnableBuffering: true, RequestedSamplingRate: 1000},
@@ -183,6 +217,15 @@ func TestLiveSubscribe(t *testing.T) {
 			items[i].RequestedSamplingRate = 1000
 		}
 	}
+	return items
+}
+
+// TestLiveSubscribe subscribes, polls a few refreshes and cancels. Subscribing only
+// creates server-side subscription state; no process value is written.
+func TestLiveSubscribe(t *testing.T) {
+	s := liveServer(t, 30*time.Second)
+	ctx := context.Background()
+	items := liveSubscribeItems()
 	options := map[string]interface{}{
 		"ReturnItemTime": true,
 		"ReturnItemPath": true,
@@ -247,6 +290,46 @@ func TestLiveSubscribe(t *testing.T) {
 	}
 	canceled = true
 	t.Log("Subscription started, refreshed and canceled successfully")
+}
+
+// TestLivePolledRefreshWithoutHoldTime checks that the server answers a polled refresh that
+// carries no HoldTime, which is what the zero TServerTime{} sends. The specification says
+// the server then ignores WaitTime, so it should answer at once. How long each answer took
+// is logged and not asserted: it is the server's behaviour, not the library's.
+func TestLivePolledRefreshWithoutHoldTime(t *testing.T) {
+	s := liveServer(t, 30*time.Second)
+	ctx := context.Background()
+	var subscribeHandle string
+	var itemHandles []string
+	sub, err := s.Subscribe(ctx, liveSubscribeItems(), &subscribeHandle, &itemHandles, "", true, 2000, nil)
+	handle := sub.Response.ServerSubHandle
+	// Cancel whatever the server created, also if a later step fails.
+	if handle != "" {
+		t.Cleanup(func() {
+			var crh string
+			if ok, err := s.SubscriptionCancel(ctx, handle, "", &crh); err != nil || !ok {
+				t.Errorf("canceling subscription %s: canceled %v, %v", handle, ok, err)
+			}
+		})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoFailedItems(t, sub.ItemResults())
+	if handle == "" {
+		t.Fatal("the server created no subscription (no ServerSubHandle)")
+	}
+
+	for i := 1; i <= 3; i++ {
+		var crh string
+		start := time.Now()
+		refresh, err := s.SubscriptionPolledRefresh(ctx, handle, 2000, "", &crh, nil, TServerTime{})
+		if err != nil {
+			t.Fatalf("polled refresh %d without a HoldTime: %v", i, err)
+		}
+		t.Logf("polled refresh %d without a HoldTime: answered after %s with %d items",
+			i, time.Since(start).Round(time.Millisecond), len(refresh.Response.ItemList.Items))
+	}
 }
 
 // TestLiveWrite writes an item's current value back to it and checks the value is

@@ -183,7 +183,16 @@ func promisedScalar(typ string, value interface{}, element bool) (interface{}, p
 		}
 	case time.Time:
 		_, offset := v.Zone()
-		zone := time.FixedZone("", offset)
+		if offset < -14*3600 || offset > 14*3600 {
+			return nil, refused
+		}
+		if offset%60 != 0 && typ != "date" { // sent in UTC
+			v, offset = v.UTC(), 0
+		}
+		if typ != "time" && (v.Year() < 0 || v.Year() > 9999) {
+			return nil, refused
+		}
+		zone := time.FixedZone("", offset/60*60)
 		switch typ {
 		case "dateTime":
 			return v, arrives
@@ -249,10 +258,14 @@ func promisedFloat(typ string, f float64, bitSize int, element bool) (interface{
 		}
 		return digits, arrives
 	case "float":
-		if bitSize == 32 || float64(float32(f)) == f {
-			return float32(f), arrives
+		if !special && math.IsInf(float64(float32(f)), 0) {
+			return nil, refused
 		}
-		return nil, outOfScope // digits a float doesn't have
+		nearest, err := strconv.ParseFloat(digits, 32)
+		if err != nil {
+			panic(err)
+		}
+		return float32(nearest), arrives
 	case "decimal":
 		if special {
 			return nil, refused
@@ -265,9 +278,12 @@ func promisedFloat(typ string, f float64, bitSize int, element bool) (interface{
 		}
 		return wide, arrives
 	}
-	// The integer types have neither fractions, infinities nor a negative zero.
-	if special || f != math.Trunc(f) || f == 0 && math.Signbit(f) {
+	if _, ok := integerLimits[typ]; !ok {
 		return nil, outOfScope
+	}
+	// The integer types have neither fractions nor infinities. A negative zero is read as 0.
+	if special || f != math.Trunc(f) {
+		return nil, refused
 	}
 	n, _ := new(big.Float).SetFloat64(f).Int(nil)
 	return promisedInteger(typ, n, element)
@@ -288,10 +304,10 @@ type (
 	}
 )
 
-// comparable returns value in a form reflect.DeepEqual can compare: a time as its text,
+// asComparable returns value in a form reflect.DeepEqual can compare: a time as its text,
 // which is its instant and its offset, but not the name of its zone, and a float as its
 // bits, so that NaN equals itself and 0 is not -0.
-func comparable(value interface{}) interface{} {
+func asComparable(value interface{}) interface{} {
 	switch v := value.(type) {
 	case time.Time:
 		return comparableTime(v.Format(time.RFC3339Nano))
@@ -311,7 +327,7 @@ func comparable(value interface{}) interface{} {
 		}
 		elements := make([]interface{}, len(v))
 		for i := range v {
-			elements[i] = comparable(v[i])
+			elements[i] = asComparable(v[i])
 		}
 		return elements
 	}
@@ -396,7 +412,7 @@ func (r *writeRecorder) checkRead(t *testing.T, values, want []TValue) {
 	read := r.roundTrip(t, values)
 	again := r.roundTrip(t, read)
 	for i, value := range values {
-		if read[i].Type != want[i].Type || !reflect.DeepEqual(comparable(read[i].Value), comparable(want[i].Value)) {
+		if read[i].Type != want[i].Type || !reflect.DeepEqual(asComparable(read[i].Value), asComparable(want[i].Value)) {
 			t.Errorf("%T(%v) as %q: expected %s %#v, got %s %#v", value.Value, value.Value, value.Type,
 				want[i].Type, want[i].Value, read[i].Type, read[i].Value)
 			continue
@@ -406,7 +422,7 @@ func (r *writeRecorder) checkRead(t *testing.T, values, want []TValue) {
 			// Only the Go values of its elements are kept, not their types.
 			_, wantAgain, _ = promised("ArrayOfAnyType", read[i].Value)
 		}
-		if again[i].Type != want[i].Type || !reflect.DeepEqual(comparable(again[i].Value), comparable(wantAgain)) {
+		if again[i].Type != want[i].Type || !reflect.DeepEqual(asComparable(again[i].Value), asComparable(wantAgain)) {
 			t.Errorf("%T(%v) as %q: expected %s %#v after writing the read value back, got %s %#v", value.Value, value.Value,
 				value.Type, want[i].Type, wantAgain, again[i].Type, again[i].Value)
 		}
@@ -453,20 +469,25 @@ func roundTripValues() []interface{} {
 	utc := time.Date(2026, 9, 25, 15, 38, 6, 0, time.UTC)
 	fraction := time.Date(2026, 9, 25, 23, 59, 59, 123456789, time.FixedZone("", 5*3600+45*60))
 	west := time.Date(2024, 2, 29, 0, 0, 0, 5e8, time.FixedZone("", -(3*3600+30*60)))
+	localMean := time.Date(1890, 1, 1, 0, 0, 0, 0, time.FixedZone("", 53*60+28))
+	localMeanWest := time.Date(1890, 1, 1, 23, 59, 59, 1, time.FixedZone("", -(44*60+30)))
+	tooFarEast := time.Date(2026, 9, 25, 15, 38, 6, 0, time.FixedZone("", 14*3600+60))
+	year10000 := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 	wide := uint64(math.MaxUint32) + 1 // more than an unsignedInt, if uint has 64 bits
 	values := []interface{}{
 		false, true,
 		"", "text", " padded\t", "a < b && c > \"d\" 'e' ]]>", "line\nbreak\r\n", "Größe 20 °C 温度 😀", "\uFFFD",
 		"\x00", "bell \a", "\uFFFE", "\xff",
 		[]byte(nil), []byte{}, []byte{0}, []byte{0, 127, 128, 255},
-		utc, fraction, west, time.Time{}, time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC),
+		utc, fraction, west, localMean, localMeanWest, tooFarEast, year10000, year10000.AddDate(-10000, 0, 0),
+		year10000.AddDate(-10001, 0, 0), time.Time{}, time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC),
 		float32(0), float32(math.Copysign(0, -1)), float32(1.5), float32(-0.1), float32(16777216), float32(math.MaxFloat32),
 		float32(math.SmallestNonzeroFloat32), float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN()),
-		0.0, math.Copysign(0, -1), 2.25, -0.1, 1e6, 1e21, float64(1 << 60), math.MaxFloat64, math.SmallestNonzeroFloat64,
+		0.0, math.Copysign(0, -1), 2.25, -0.1, 1e6, 1e21, float64(1 << 60), math.MaxFloat32, 3.4028236e38, math.MaxFloat64, math.SmallestNonzeroFloat64,
 		math.Inf(1), math.Inf(-1), math.NaN(),
 
 		[]bool{}, []bool{true, false}, []string{}, []string{"", "a<b", "温度"}, []string{"ok", "\x01"},
-		[]time.Time{}, []time.Time{utc, fraction, west},
+		[]time.Time{}, []time.Time{utc, fraction, west, localMean}, []time.Time{utc, year10000}, []interface{}{[]time.Time{tooFarEast}},
 		[]float32{}, []float32{0, -0.1, math.MaxFloat32}, []float32{float32(math.Inf(-1)), float32(math.NaN())},
 		[]float64{}, []float64{1, -2}, []float64{0, -0.1, math.MaxFloat64}, []float64{math.Inf(1), math.NaN()},
 
@@ -593,12 +614,16 @@ type fuzzedInput struct {
 	b []byte
 }
 
-// time returns a time with a four-digit year and a zone of whole minutes up to 14 hours.
+// time returns a time in the years -1000 to 11000 and a zone of up to 15 hours, in every
+// other case of whole minutes.
 func (in fuzzedInput) time() time.Time {
-	first := time.Date(1, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
-	last := time.Date(9999, 12, 30, 0, 0, 0, 0, time.UTC).Unix()
+	first := time.Date(-1000, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	last := time.Date(11000, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
 	seconds := first + int64(uint64(in.i)%uint64(last-first))
-	offset := int(int64(in.u/1e9%1681)-840) * 60
+	offset := int(int64(in.u/1e9%1801)-900) * 60
+	if in.u/1e9/1801%2 == 1 {
+		offset = offset * 59 / 60
+	}
 	return time.Unix(seconds, int64(in.u%1e9)).In(time.FixedZone("", offset))
 }
 
@@ -644,6 +669,19 @@ var fuzzedShapes = func() []struct {
 	}
 }()
 
+// shapeOf returns the index in fuzzedShapes of the shape that writes values of the Go type of
+// sample, so that a seed doesn't depend on the order of the shapes.
+func shapeOf(f *testing.F, sample interface{}) byte {
+	f.Helper()
+	for i, shape := range fuzzedShapes {
+		if reflect.TypeOf(shape.value(fuzzedInput{})) == reflect.TypeOf(sample) {
+			return byte(i)
+		}
+	}
+	f.Fatalf("no shape writes a %T", sample)
+	return 0
+}
+
 // FuzzWriteRoundTrip checks the property of TestWrittenValuesAreReadBackAsDocumented for
 // generated values: Write either returns an error without contacting the server, or sends a
 // well-formed request whose value is read back as documented. The seeds cover every Go type
@@ -659,9 +697,9 @@ func FuzzWriteRoundTrip(f *testing.F) {
 			}
 		}
 	}
-	f.Add(byte(13), byte(0), int64(0), uint64(0), 0.0, "\xff", []byte(nil))
-	f.Add(byte(20), byte(1), int64(math.MinInt64), uint64(math.MaxUint64), math.Inf(1), "\uFFFF", []byte{})
-	f.Add(byte(22), byte(0), int64(math.MaxInt64), uint64(math.MaxUint64), math.NaN(), "", []byte("x"))
+	f.Add(shapeOf(f, ""), byte(0), int64(0), uint64(0), 0.0, "\xff", []byte(nil))
+	f.Add(shapeOf(f, []string{}), byte(1), int64(math.MinInt64), uint64(math.MaxUint64), math.Inf(1), "\uFFFF", []byte{})
+	f.Add(shapeOf(f, []interface{}{}), byte(0), int64(math.MaxInt64), uint64(math.MaxUint64), math.NaN(), "", []byte("x"))
 
 	r := newWriteRecorder(f)
 	f.Fuzz(func(t *testing.T, goType, declared byte, i int64, u uint64, fl float64, s string, b []byte) {

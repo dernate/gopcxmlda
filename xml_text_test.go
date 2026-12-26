@@ -290,8 +290,63 @@ func TestTextXMLCanCarryArrivesUnchanged(t *testing.T) {
 	}
 }
 
+// TestRequestTextCheckRejectsAKindItCannotCheck pins down that a field of a kind the check
+// can't look into is an error, and is not passed on unchecked: a field added to a request
+// struct later must not get text to the server that nothing has looked at. An interface is
+// such a kind; encoding/xml would write the string in it with U+FFFD for the bad character.
+func TestRequestTextCheckRejectsAKindItCannotCheck(t *testing.T) {
+	for name, body := range map[string]interface{}{
+		"interface":            struct{ Text interface{} }{"a\x00b"},
+		"interface in a slice": struct{ Items []struct{ Text interface{} } }{[]struct{ Text interface{} }{{"a\x00b"}}},
+		"map":                  struct{ Texts map[string]string }{map[string]string{"a": "b\x00"}},
+	} {
+		payload, err := marshalPayload("ns0", body)
+		if err == nil || !strings.Contains(err.Error(), "can't check a "+strings.Fields(name)[0]) || !strings.Contains(err.Error(), "Text") {
+			t.Errorf("%s: expected an error naming the field and its kind, got %q, %v", name, payload, err)
+		}
+	}
+}
+
+// TestNamespaceHasToBeAFreePrefix pins down that the namespace argument, which is written as
+// the prefix of the OPC XML-DA namespace, has to be a name without a colon and none that the
+// request binds to another namespace already.
+func TestNamespaceHasToBeAFreePrefix(t *testing.T) {
+	var request []byte
+	s := answeringServer(t, &request)
+	for _, position := range textPositions() {
+		if position.part != "namespace" {
+			continue
+		}
+		t.Run(position.name, func(t *testing.T) {
+			for _, prefix := range []string{"a b", "1x", "-a", "a:b", ":", `a"b`, "<x", "x>", "a=b", "a/b",
+				"xsd", "xsi", "SOAP-ENV", "SOAP-ENC", "xml", "xmlns"} {
+				request = nil
+				err := position.call(&Server{Url: s.Url}, prefix)
+				if err == nil || !strings.Contains(err.Error(), "namespace") || !strings.Contains(err.Error(), strconv.Quote(prefix)) {
+					t.Errorf("prefix %q: expected an error naming the namespace and the prefix, got %v", prefix, err)
+				}
+				if request != nil {
+					t.Errorf("prefix %q: server contacted: %s", prefix, request)
+				}
+			}
+			for _, prefix := range []string{"o", "_p", "ns-1.x", "ü", "XSD", "xmlda"} {
+				request = nil
+				if err := position.call(&Server{Url: s.Url}, prefix); err != nil {
+					t.Errorf("prefix %q: %v", prefix, err)
+					continue
+				}
+				if !bytes.Contains(request, []byte(" xmlns:"+prefix+`="http://opcfoundation.org/webservices/XMLDA/1.0/"`)) ||
+					!bytes.Contains(request, []byte("<"+prefix+":")) {
+					t.Errorf("prefix %q not used: %s", prefix, request)
+				}
+				receivedTexts(t, request) // well-formed
+			}
+		})
+	}
+}
+
 // TestOptionKeys pins down that a key of the options map, which becomes an attribute name,
-// has to be an XML name.
+// has to be an XML name without a colon, and that a nil value, which has no text, is an error.
 func TestOptionKeys(t *testing.T) {
 	var request []byte
 	s := answeringServer(t, &request)
@@ -320,7 +375,10 @@ func TestOptionKeys(t *testing.T) {
 	}
 	for operation, call := range calls {
 		t.Run(operation, func(t *testing.T) {
-			for _, key := range []string{"a b", `a"b`, "a<b", `a="1" b`, "a>b", "a/b", "1a", "-a", "a\x00b", "a\xffb"} {
+			for _, key := range []string{"a b", `a"b`, "a<b", `a="1" b`, "a>b", "a/b", "1a", "-a", "a\x00b", "a\xffb",
+				// A colon would make it a prefixed name: one with a prefix that isn't bound, or a
+				// namespace declaration, which can rebind a prefix of the request itself.
+				"demo:Flag", "xmlns:demo", "xmlns:ns0", "xsi:type", "a:b:c", ":", ":a", "a:"} {
 				request = nil
 				err := call(map[string]interface{}{key: "v"})
 				if err == nil || !strings.Contains(err.Error(), "option key") {
@@ -330,7 +388,7 @@ func TestOptionKeys(t *testing.T) {
 					t.Errorf("key %q: server contacted", key)
 				}
 			}
-			for _, key := range []string{"Kü", "Vendor.Option-1_x", "_a", "漢", "xmlns:demo", "demo:Flag"} {
+			for _, key := range []string{"Kü", "Vendor.Option-1_x", "_a", "漢"} {
 				request = nil
 				if err := call(map[string]interface{}{key: "v"}); err != nil {
 					t.Errorf("key %q: %v", key, err)
@@ -340,6 +398,14 @@ func TestOptionKeys(t *testing.T) {
 					t.Errorf("key %q not sent: %s", key, request)
 				}
 				receivedTexts(t, request) // well-formed
+			}
+			request = nil
+			err := call(map[string]interface{}{"RequestDeadline": nil})
+			if err == nil || !strings.Contains(err.Error(), `option "RequestDeadline"`) || strings.Contains(err.Error(), "<nil>") {
+				t.Errorf("nil value: expected an error naming the option, got %v", err)
+			}
+			if request != nil {
+				t.Errorf("nil value: server contacted: %s", request)
 			}
 		})
 	}

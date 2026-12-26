@@ -29,10 +29,10 @@ func checkHandleCount(itemCount int, clientItemHandles []string) error {
 // envelope for namespace. Using encoding/xml for the body (instead of hand-built
 // strings) guarantees that all element/attribute content is properly XML-escaped. Text that
 // XML can't carry is an error, see checkRequestText; namespace is checked on its own, as it
-// is also written as it is.
+// is written as it is, see checkNamespacePrefix.
 func marshalPayload(namespace string, body interface{}) (string, error) {
-	if err := checkXMLText(namespace); err != nil {
-		return "", fmt.Errorf("gopcxmlda: namespace: %w", err)
+	if err := checkNamespacePrefix(namespace); err != nil {
+		return "", err
 	}
 	if err := checkRequestText(reflect.ValueOf(body), ""); err != nil {
 		return "", err
@@ -86,27 +86,47 @@ type xmlOptions struct {
 
 // newXmlOptions returns nil (and therefore renders nothing) when options is empty,
 // matching the previous behavior of only emitting the Options element when needed.
-func newXmlOptions(namespace, elementName string, options map[string]interface{}) *xmlOptions {
+func newXmlOptions(namespace, elementName string, options map[string]interface{}) (*xmlOptions, error) {
 	if len(options) == 0 {
-		return nil
+		return nil, nil
+	}
+	attrs, err := optionAttrs(options)
+	if err != nil {
+		return nil, err
 	}
 	return &xmlOptions{
 		XMLName: xml.Name{Local: namespace + ":" + elementName},
-		Attrs:   optionAttrs(options),
-	}
+		Attrs:   attrs,
+	}, nil
 }
 
 // optionAttrs renders options as attributes. A time.Time, e.g. a RequestDeadline, is
-// written as an xsd:dateTime in UTC instead of in Go's default format.
-func optionAttrs(options map[string]interface{}) []xml.Attr {
+// written as an xsd:dateTime in UTC instead of in Go's default format; one that has no such
+// form is an error, see formatXsdTime. So is a slice, map, struct or pointer (or a channel or
+// function) without a text form of its own: no attribute takes one, and see hasOwnText. A nil
+// value has no text at all, and fmt would make "<nil>" of it.
+func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 	attrs := make([]xml.Attr, 0, len(options))
 	for key, value := range options {
+		if value == nil {
+			return nil, fmt.Errorf("gopcxmlda: option %q: nil can't be written as an attribute, leave the key out instead", key)
+		}
 		if t, ok := value.(time.Time); ok {
-			value = t.UTC().Format(time.RFC3339Nano)
+			text, err := formatXsdTime("dateTime", t.UTC())
+			if err != nil {
+				return nil, fmt.Errorf("gopcxmlda: option %q: %w", key, err)
+			}
+			value = text
+		}
+		switch reflect.ValueOf(value).Kind() {
+		case reflect.Slice, reflect.Array, reflect.Map, reflect.Struct, reflect.Ptr, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+			if !hasOwnText(value) {
+				return nil, fmt.Errorf("gopcxmlda: option %q: a value of type %T can't be written as an attribute", key, value)
+			}
 		}
 		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: key}, Value: fmt.Sprintf("%v", value)})
 	}
-	return attrs
+	return attrs, nil
 }
 
 // mergeOptions returns a new map containing options plus extra, without mutating
@@ -131,7 +151,7 @@ type xmlGetStatusRequest struct {
 func buildGetStatusPayload(s *Server, namespace string, ClientRequestHandle *string) (string, error) {
 	body := xmlGetStatusRequest{
 		XMLName:             xml.Name{Local: namespace + ":GetStatus"},
-		LocaleID:            s.LocaleID,
+		LocaleID:            s.localeID(),
 		ClientRequestHandle: *ClientRequestHandle,
 	}
 	return marshalPayload(namespace, body)
@@ -198,10 +218,14 @@ func buildReadPayload(s *Server, ClientRequestHandle *string, ClientItemHandles 
 	mergedOpts := mergeOptions(s.withLocaleID(options), map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
 	})
+	xmlOpts, err := newXmlOptions(namespace, "Options", mergedOpts)
+	if err != nil {
+		return "", err
+	}
 
 	body := xmlReadRequest{
 		XMLName: xml.Name{Local: namespace + ":Read"},
-		Options: newXmlOptions(namespace, "Options", mergedOpts),
+		Options: xmlOpts,
 		ItemList: xmlItemList{
 			XMLName: xml.Name{Local: namespace + ":ItemList"},
 			MaxAge:  listMaxAge,
@@ -233,7 +257,7 @@ type xmlBrowseRequest struct {
 func buildBrowsePayload(s *Server, ClientRequestHandle *string, itemPath string, namespace string, options TBrowseOptions) (string, error) {
 	body := xmlBrowseRequest{
 		XMLName:              xml.Name{Local: namespace + ":Browse"},
-		LocaleID:             s.LocaleID,
+		LocaleID:             s.localeID(),
 		ItemPath:             itemPath,
 		ClientRequestHandle:  *ClientRequestHandle,
 		ItemName:             options.ItemName,
@@ -393,9 +417,13 @@ const xmlWhitespace = " \t\r\n"
 // For decimal, a result that is no decimal literal, apart from surrounding XML whitespace,
 // is an error, whatever the Go type: only float32 and float64 are converted to fixed-point
 // notation, any other value has to come out as a decimal literal by itself. The text
-// itself is returned unchanged.
+// itself is returned unchanged, except that a negative zero loses its sign as an unsigned
+// integer type unless it is a string.
 func formatXsdScalar(typ string, value interface{}) (string, error) {
 	text, err := formatXsdText(typ, value)
+	if text == "-0" && integerTypes[typ] && strings.HasPrefix(typ, "unsigned") && reflect.ValueOf(value).Kind() != reflect.String {
+		text = "0"
+	}
 	if err == nil && typ == "decimal" && !decimalLiteral.MatchString(strings.Trim(text, xmlWhitespace)) {
 		return "", fmt.Errorf("%q can't be written as a decimal", text)
 	}
@@ -409,22 +437,49 @@ func formatXsdScalar(typ string, value interface{}) (string, error) {
 func formatXsdText(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
-		switch typ {
-		case "date":
-			return v.Format("2006-01-02Z07:00"), nil
-		case "time":
-			return v.Format("15:04:05.999999999Z07:00"), nil
-		}
-		return v.Format(time.RFC3339Nano), nil
+		return formatXsdTime(typ, v)
 	case float32:
 		return formatXsdFloat(typ, float64(v), 32)
 	case float64:
 		return formatXsdFloat(typ, v, 64)
-	case []byte:
-		return base64.StdEncoding.EncodeToString(v), nil
 	default:
+		if data, ok := asBytes(value); ok {
+			return base64.StdEncoding.EncodeToString(data), nil
+		}
 		return fmt.Sprintf("%v", value), nil
 	}
+}
+
+// maxZoneOffset is the largest offset from UTC of a zone designator in either direction, in
+// seconds, see validZone.
+const maxZoneOffset = 14 * 60 * 60
+
+// formatXsdTime renders t as an xsd:date or xsd:time or, for any other typ, an xsd:dateTime,
+// in its own zone. A zone designator has no seconds, so a time whose offset does (historical
+// local mean times) is rendered as the same instant in UTC. A date is no instant: it keeps its
+// day, and its offset loses the seconds.
+// A zone offset beyond 14:00 is an error, as is a year outside 0 to 9999, except for a time,
+// which has no year. XML Schema 1.0 has no year 0, but time.Parse and thus the decoder do.
+func formatXsdTime(typ string, t time.Time) (string, error) {
+	_, offset := t.Zone()
+	if offset < -maxZoneOffset || offset > maxZoneOffset {
+		return "", fmt.Errorf("a time with a zone offset of %v can't be written, XML Schema allows at most 14:00 in either direction",
+			time.Duration(offset)*time.Second)
+	}
+	if offset%60 != 0 && typ != "date" {
+		t = t.UTC()
+	}
+	if typ == "time" {
+		return t.Format("15:04:05.999999999Z07:00"), nil
+	}
+	// Not by t.Year(), an int that can overflow on 32-bit platforms.
+	if t.Before(time.Date(0, 1, 1, 0, 0, 0, 0, t.Location())) || !t.Before(time.Date(10000, 1, 1, 0, 0, 0, 0, t.Location())) {
+		return "", fmt.Errorf("a time in year %d can't be written, the year must be between 0 and 9999", t.Year())
+	}
+	if typ == "date" {
+		return t.Format("2006-01-02Z07:00"), nil
+	}
+	return t.Format(time.RFC3339Nano), nil
 }
 
 func isWhole(f float64) bool {
@@ -514,11 +569,15 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 	mergedOpts := mergeOptions(s.withLocaleID(options), map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
 	})
+	xmlOpts, err := newXmlOptions(namespace, "Options", mergedOpts)
+	if err != nil {
+		return "", err
+	}
 
 	body := xmlWriteRequest{
 		XMLName:             xml.Name{Local: namespace + ":Write"},
 		ReturnValuesOnReply: true,
-		Options:             newXmlOptions(namespace, "Options", mergedOpts),
+		Options:             xmlOpts,
 		ItemList: xmlWriteItemList{
 			XMLName: xml.Name{Local: namespace + ":ItemList"},
 			Items:   writeItems,
@@ -599,12 +658,16 @@ func buildSubscribePayload(namespace string, items []TItem, ClientRequestHandle 
 	mergedOpts := mergeOptions(options, map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
 	})
+	xmlOpts, err := newXmlOptions(namespace, "Options", mergedOpts)
+	if err != nil {
+		return "", err
+	}
 
 	body := xmlSubscribeRequest{
 		XMLName:              xml.Name{Local: namespace + ":Subscribe"},
 		ReturnValuesOnReply:  returnValuesOnReply,
 		SubscriptionPingRate: subscriptionPingRate,
-		Options:              newXmlOptions(namespace, "Options", mergedOpts),
+		Options:              xmlOpts,
 		ItemList: xmlSubscribeItemList{
 			XMLName:  xml.Name{Local: namespace + ":ItemList"},
 			Type:     namespace + ":SubscribeRequestItemList",
@@ -654,13 +717,17 @@ func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace str
 	mergedOpts := mergeOptions(options, map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
 	})
+	xmlOpts, err := newXmlOptions(namespace, "Options", mergedOpts)
+	if err != nil {
+		return "", err
+	}
 
 	body := xmlSubscriptionPolledRefreshRequest{
 		XMLName:        xml.Name{Local: namespace + ":SubscriptionPolledRefresh"},
 		HoldTime:       holdTime,
 		ReturnAllItems: false,
 		WaitTime:       500,
-		Options:        newXmlOptions(namespace, "Options", mergedOpts),
+		Options:        xmlOpts,
 		ServerSubHandles: xmlServerSubHandles{
 			XMLName: xml.Name{Local: namespace + ":ServerSubHandles"},
 			Value:   serverSubHandle,
@@ -673,18 +740,23 @@ func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace str
 // milliseconds after the server time, or after the client time if UseClientTime is set.
 // It keeps fractional seconds, as the server waits for this absolute time. Without
 // UseClientTime and with a zero server time there is nothing to compute it from: the
-// result is empty, and the request carries no HoldTime.
+// result is empty, and the request carries no HoldTime. A HoldTime that an xsd:dateTime can't
+// express is an error, see formatXsdTime.
 func calcHoldTime(subscriptionPingRate uint, ServerTime TServerTime) (string, error) {
+	start := ServerTime.ServerTime
 	if ServerTime.UseClientTime {
-		now := time.Now()
-		next := now.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-		return next.Format(time.RFC3339Nano), nil
-	}
-	if ServerTime.ServerTime.IsZero() {
+		start = time.Now()
+	} else if start.IsZero() {
 		return "", nil
 	}
-	next := ServerTime.ServerTime.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-	return next.Format(time.RFC3339Nano), nil
+	// Seconds and nanoseconds apart, as a time.Duration overflows after about 292 years.
+	seconds, milliseconds := uint64(subscriptionPingRate)/1000, int64(subscriptionPingRate%1000)
+	next := time.Unix(start.Unix()+int64(seconds), int64(start.Nanosecond())+milliseconds*int64(time.Millisecond))
+	holdTime, err := formatXsdTime("dateTime", next.In(start.Location()))
+	if err != nil {
+		return "", fmt.Errorf("gopcxmlda: HoldTime, %d ms after the time given: %w", subscriptionPingRate, err)
+	}
+	return holdTime, nil
 }
 
 type xmlItemID struct {
@@ -739,7 +811,7 @@ func buildGetPropertiesPayload(s *Server, ClientRequestHandle *string, namespace
 
 	body := xmlGetPropertiesRequest{
 		XMLName:              xml.Name{Local: namespace + ":GetProperties"},
-		LocaleID:             s.LocaleID,
+		LocaleID:             s.localeID(),
 		ClientRequestHandle:  *ClientRequestHandle,
 		ReturnAllProperties:  PropertyOptions.ReturnAllProperties,
 		ReturnPropertyValues: PropertyOptions.ReturnPropertyValues,

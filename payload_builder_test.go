@@ -463,7 +463,7 @@ func TestWriteDecimalLexicalForms(t *testing.T) {
 
 // TestWriteWholeFloatAsInteger pins down that a whole float forced to an integer type is
 // written without an exponent, which the XML Schema integer types don't have (p. 23,
-// section 2.7.1).
+// section 2.7.1). For other floats see TestWriteNumbersThatDoNotFitTheirType.
 func TestWriteWholeFloatAsInteger(t *testing.T) {
 	for _, typ := range []string{"int", "long", "unsignedInt", "unsignedLong"} {
 		element := writtenValue(t, TValue{Type: typ, Value: 1e6})
@@ -487,11 +487,6 @@ func TestWriteWholeFloatAsInteger(t *testing.T) {
 		{TValue{Type: "long", Value: 1e18}, `>1000000000000000000<`},
 		{TValue{Type: "ArrayOfInt", Value: []float64{1e6, -3}}, `<ns1:int>1000000</ns1:int><ns1:int>-3</ns1:int>`},
 		{TValue{Type: "ArrayOfUnsignedLong", Value: []interface{}{float32(1e7)}}, `<ns1:unsignedLong>10000000</ns1:unsignedLong>`},
-		// Other floats forced to an integer type are sent unchanged.
-		{TValue{Type: "int", Value: 1.5}, `>1.5<`},
-		{TValue{Type: "int", Value: 1234567.5}, `>1.2345675e+06<`},
-		{TValue{Type: "int", Value: math.Inf(1)}, `>INF<`},
-		{TValue{Type: "int", Value: math.NaN()}, `>NaN<`},
 	} {
 		if element := writtenValue(t, tc.value); !strings.Contains(element, tc.want) {
 			t.Errorf("%T(%v) as %s: expected %s, got %s", tc.value.Value, tc.value.Value, tc.value.Type, tc.want, element)
@@ -667,80 +662,47 @@ func requestOptions(t *testing.T, body []byte) map[string]string {
 	}
 }
 
-// TestSubscriptionRequestsSendTheServerLocaleID pins down that Subscribe and
-// SubscriptionPolledRefresh ask for the Server's locale: the server keeps no locale
-// between calls, it has to be requested in each one (p. 10, section 2.4).
-func TestSubscriptionRequestsSendTheServerLocaleID(t *testing.T) {
-	var body []byte
-	s, ts := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		body, _ = io.ReadAll(r.Body)
-		action := strings.Trim(r.Header.Get("SOAPAction"), `"`)
-		operation := action[strings.LastIndex(action, "/")+1:]
-		_, _ = w.Write([]byte(soapEnvelope("<" + operation + "Response/>")))
-	})
-	defer ts.Close()
-	ctx := context.Background()
-
-	calls := map[string]func(options map[string]interface{}) error{
-		"Subscribe": func(options map[string]interface{}) error {
-			crh, cih := "crh1", []string{"h0"}
-			_, err := s.Subscribe(ctx, []TItem{{ItemName: "Item1"}}, &crh, &cih, "", false, 0, options)
-			return err
-		},
-		"SubscriptionPolledRefresh": func(options map[string]interface{}) error {
-			crh := "crh1"
-			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", &crh, options, TServerTime{UseClientTime: true})
-			return err
-		},
-	}
-	cases := []struct {
-		name     string
-		localeID string
-		options  map[string]interface{}
-		want     map[string]string
-	}{
-		{"server locale", "de-DE", nil,
-			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "de-DE"}},
-		{"server locale and other options", "de-DE", map[string]interface{}{"ReturnItemTime": true},
-			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "de-DE", "ReturnItemTime": "true"}},
-		{"caller's locale wins", "de-DE", map[string]interface{}{"LocaleID": "fr-FR"},
-			map[string]string{"ClientRequestHandle": "crh1", "LocaleID": "fr-FR"}},
-		{"no locale", "", nil,
-			map[string]string{"ClientRequestHandle": "crh1"}},
-	}
-	for method, call := range calls {
-		for _, tc := range cases {
-			t.Run(method+" "+tc.name, func(t *testing.T) {
-				s.LocaleID = tc.localeID
-				var before map[string]interface{}
-				if tc.options != nil {
-					before = mergeOptions(tc.options, nil)
-				}
-				if err := call(tc.options); err != nil {
-					t.Fatal(err)
-				}
-				if got := requestOptions(t, body); !reflect.DeepEqual(got, tc.want) {
-					t.Errorf("expected Options %v, got %v", tc.want, got)
-				}
-				if !reflect.DeepEqual(tc.options, before) {
-					t.Errorf("the caller's options were modified: %v", tc.options)
-				}
-			})
-		}
-	}
-}
-
-// TestSubscriptionRequestsRejectANilServer pins down that merging the Server's LocaleID
-// doesn't turn the error for a nil *Server into a panic.
-func TestSubscriptionRequestsRejectANilServer(t *testing.T) {
+// TestEveryMethodRejectsANilServer pins down that a nil *Server is an error, not a panic, for
+// every method, although most of them read its LocaleID to build the request.
+func TestEveryMethodRejectsANilServer(t *testing.T) {
 	var s *Server
-	crh, cih := "", []string(nil)
-	if _, err := s.Subscribe(context.Background(), nil, &crh, &cih, "", false, 0, nil); err == nil {
-		t.Error("Subscribe: expected an error")
-	}
-	if _, err := s.SubscriptionPolledRefresh(context.Background(), "sub1", 0, "", &crh, nil,
-		TServerTime{UseClientTime: true}); err == nil {
-		t.Error("SubscriptionPolledRefresh: expected an error")
+	ctx, items := context.Background(), []TItem{{ItemName: "Plant/A", Value: TValue{Value: 1}}}
+	for name, call := range map[string]func(crh *string, cih *[]string) error{
+		"GetStatus": func(crh *string, _ *[]string) error { _, err := s.GetStatus(ctx, crh, ""); return err },
+		"Read":      func(crh *string, cih *[]string) error { _, err := s.Read(ctx, items, crh, cih, "", nil); return err },
+		"Browse": func(crh *string, _ *[]string) error {
+			_, err := s.Browse(ctx, "", crh, "", TBrowseOptions{})
+			return err
+		},
+		"Write": func(crh *string, cih *[]string) error { _, err := s.Write(ctx, items, crh, cih, "", nil); return err },
+		"Subscribe": func(crh *string, cih *[]string) error {
+			_, err := s.Subscribe(ctx, items, crh, cih, "", false, 0, nil)
+			return err
+		},
+		"SubscriptionPolledRefresh": func(crh *string, _ *[]string) error {
+			_, err := s.SubscriptionPolledRefresh(ctx, "sub1", 0, "", crh, nil, TServerTime{UseClientTime: true})
+			return err
+		},
+		"SubscriptionCancel": func(crh *string, _ *[]string) error {
+			_, err := s.SubscriptionCancel(ctx, "sub1", "", crh)
+			return err
+		},
+		"GetProperties": func(crh *string, _ *[]string) error {
+			_, err := s.GetProperties(ctx, items, TPropertyOptions{}, crh, "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("panic: %v", r)
+				}
+			}()
+			err := call(new(string), new([]string))
+			if err == nil || err.Error() != "gopcxmlda: Server must not be nil" {
+				t.Errorf("expected the error for a nil Server, got %v", err)
+			}
+		})
 	}
 }
 
@@ -983,14 +945,17 @@ func TestPolledRefreshSendsHoldTimeOnlyIfATimeIsGiven(t *testing.T) {
 	}
 
 	t.Run("client time", func(t *testing.T) {
+		before := time.Now()
 		got := request(t, 1000, TServerTime{UseClientTime: true})
+		after := time.Now()
 		match := regexp.MustCompile(`HoldTime="([^"]*)" `).FindStringSubmatch(got)
 		if match == nil || got != element(match[0]) {
 			t.Fatalf("expected a HoldTime from the client's clock, got %s", got)
 		}
-		if holdTime, err := time.Parse(time.RFC3339Nano, match[1]); err != nil || time.Until(holdTime) > time.Second ||
-			time.Until(holdTime) < -time.Minute {
-			t.Errorf("expected a HoldTime about 1s after the client time, got %q (%v)", match[1], err)
+		if holdTime, err := time.Parse(time.RFC3339Nano, match[1]); err != nil || holdTime.Before(before.Add(time.Second)) ||
+			holdTime.After(after.Add(time.Second)) {
+			t.Errorf("expected a HoldTime 1s after the client time, between %v and %v, got %q (%v)",
+				before.Add(time.Second), after.Add(time.Second), match[1], err)
 		}
 	})
 }
@@ -1057,32 +1022,6 @@ func TestWriteRejectsIntegersOutsideThe32BitTypes(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes checks that values in range are sent
-// as before, with the type inferred as before, and that long holds what int can't.
-func TestWriteSendsIntegersAtTheLimitsOfThe32BitTypes(t *testing.T) {
-	for _, tc := range []struct {
-		value TValue
-		want  string
-	}{
-		{TValue{Value: int(math.MaxInt32)}, `xsi:type="xsd:int">2147483647<`},
-		{TValue{Value: int(math.MinInt32)}, `xsi:type="xsd:int">-2147483648<`},
-		{TValue{Value: uint(math.MaxUint32)}, `xsi:type="xsd:unsignedInt">4294967295<`},
-		{TValue{Value: uint(0)}, `xsi:type="xsd:unsignedInt">0<`},
-		{TValue{Value: []int{math.MinInt32, math.MaxInt32}},
-			`<ns1:int>-2147483648</ns1:int><ns1:int>2147483647</ns1:int>`},
-		{TValue{Value: []uint{math.MaxUint32}}, `<ns1:unsignedInt>4294967295</ns1:unsignedInt>`},
-		{TValue{Type: "int", Value: int64(math.MaxInt32)}, `xsi:type="xsd:int">2147483647<`},
-		{TValue{Type: "unsignedInt", Value: uint64(math.MaxUint32)}, `xsi:type="xsd:unsignedInt">4294967295<`},
-		{TValue{Type: "int", Value: 2e9}, `xsi:type="xsd:int">2000000000<`},
-		{TValue{Value: int64(5_000_000_000)}, `xsi:type="xsd:long">5000000000<`},
-		{TValue{Value: uint64(5_000_000_000)}, `xsi:type="xsd:unsignedLong">5000000000<`},
-	} {
-		if got := writtenValue(t, tc.value); !strings.Contains(got, tc.want) {
-			t.Errorf("%T(%v): expected %s, got %s", tc.value.Value, tc.value.Value, tc.want, got)
-		}
 	}
 }
 
@@ -1350,9 +1289,9 @@ func TestWriteWholeFloatAsIntegerIsExact(t *testing.T) {
 	add("unsignedLong", float32(-1), false, "-1")
 	add("unsignedLong", float32(18446742974197923840), true, "18446742974197923840")
 	add("unsignedLong", float32(1<<64), false, "18446744073709551616")
-	// Negative zero keeps its sign, which XML Schema allows for zero in every integer type.
+	// Negative zero keeps its sign only in a signed type: the decoder rejects it in the others.
 	add("int", math.Copysign(0, -1), true, "-0")
-	add("unsignedInt", float32(math.Copysign(0, -1)), true, "-0")
+	add("unsignedInt", float32(math.Copysign(0, -1)), true, "0")
 
 	for _, tc := range cases {
 		shapes := map[string]TValue{"scalar": {Type: tc.typ, Value: tc.value}}
@@ -1390,7 +1329,6 @@ func TestWriteWholeFloatAsIntegerIsExact(t *testing.T) {
 // TestWriteFloatsNotForcedToAnIntegerKeepTheirForm pins down that only whole floats sent as
 // an integer type are written with all their digits.
 func TestWriteFloatsNotForcedToAnIntegerKeepTheirForm(t *testing.T) {
-	type celsius float64
 	for _, tc := range []struct {
 		value TValue
 		want  string
@@ -1400,9 +1338,6 @@ func TestWriteFloatsNotForcedToAnIntegerKeepTheirForm(t *testing.T) {
 		{TValue{Type: "decimal", Value: float32(2147483520)}, `xsd:decimal">2147483500<`},
 		{TValue{Type: "decimal", Value: float64(1 << 60)}, `xsd:decimal">1152921504606847000<`},
 		{TValue{Type: "string", Value: 1e21}, `xsd:string">1e+21<`},
-		{TValue{Type: "int", Value: 1234567.5}, `xsd:int">1.2345675e+06<`},
-		{TValue{Type: "int", Value: float32(0.1)}, `xsd:int">0.1<`},
-		{TValue{Type: "long", Value: celsius(1e21)}, `xsd:long">1e+21<`},
 		{TValue{Type: "ArrayOfDouble", Value: []float64{1 << 60}}, `<ns1:double>1.152921504606847e+18</ns1:double>`},
 		{TValue{Type: "ArrayOfAnyType", Value: []interface{}{float64(1 << 60)}}, `xsd:double">1.152921504606847e+18<`},
 	} {

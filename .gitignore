@@ -23,6 +23,9 @@ go.work
 .DS_Store
 .env
 
+# Output of live test runs: real item names, values and plant names
+live-run*.log
+
 gold_tests/
 .idea/
 
