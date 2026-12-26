@@ -35,7 +35,7 @@ type Server struct {
 	// MaxResponseBytes limits the size of a response body, counted after decompression.
 	// A longer response is an error and nothing of it is decoded, so that a server can't
 	// exhaust the memory of the calling process. Zero or negative means
-	// DefaultMaxResponseBytes.
+	// DefaultMaxResponseBytes. Use errors.As with an *http.MaxBytesError to detect the error.
 	MaxResponseBytes int64
 
 	mu sync.Mutex // guards lazy initialization of Client/Timeout in send()

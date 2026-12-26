@@ -80,11 +80,18 @@ func shorten(s string) string {
 	if len(s) <= maxErrorTextBytes {
 		return s
 	}
-	cut := maxErrorTextBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
+	return cutAtRune(s, maxErrorTextBytes) + "… (truncated)"
+}
+
+// cutAtRune returns the first max bytes of the longer string s, or up to three less in
+// order not to cut inside a character.
+func cutAtRune(s string, max int) string {
+	for cut := max; cut > max-utf8.UTFMax && cut > 0; cut-- {
+		if utf8.RuneStart(s[cut]) {
+			return s[:cut]
+		}
 	}
-	return s[:cut] + "… (truncated)"
+	return s[:max] // not UTF-8
 }
 
 // writeList writes n entries separated by separator. Beyond maxErrorListEntries or
