@@ -306,17 +306,18 @@ error without contacting the server. Keep this in mind when writing back values 
 Without a `Value.Type`, `Write` infers the type from the Go type of `Value.Value` (e.g.
 `int` for an `int`, `ArrayOfDouble` for a `[]float64`). Set `Value.Type` to force another
 one: `TValue{Type: "ArrayOfDecimal", Value: []float64{1.5}}` is sent as an array of
-`decimal` elements. A value returned by `Read` is written back in its own type if its
-`Type` is kept, except for the elements of an `ArrayOfAnyType`: only their Go values are
-kept, so a `byte` element is written as `short`, `unsignedByte` as `unsignedShort`,
-`unsignedInt` as `unsignedLong`, `decimal` as `double`, `date` and `time` as `dateTime`,
-`duration` and `QName` as `string`, and a nested array as a nested `ArrayOfAnyType`; a
-null element makes `Write` return an error. Infinities and NaN can be written as `float`
-or `double`, but are an error for `decimal` and the integer types, which have no such values. A `float32` or
-`float64` is sent as `decimal` in fixed-point notation; any other value has to come out as
-a plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named
-float type holding 1e6 is an error too. The last two are also errors for an integer type. A string may omit the digits before
-or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent as given.
+`decimal` elements. A value returned by `Read` is written back in its own type if its `Type`
+is kept, except for the elements of an `ArrayOfAnyType`: only their Go values are kept, so a
+`byte` element is written as `short`, `unsignedByte` as `unsignedShort`, `unsignedInt` as
+`unsignedLong`, `decimal` as `double`, `date` and `time` as `dateTime`, `duration` and
+`QName` as `string`, and a nested array as a nested `ArrayOfAnyType`; a null element makes
+`Write` return an error. Infinities and NaN can be written as `float` or `double`, but are
+an error for `decimal` and the integer types, which have no such values. A `float32` or
+`float64` is sent as `decimal` in fixed-point notation; any other value has to come out as a
+plain decimal number by itself, so the string `"1e6"`, a `*big.Rat` of 1/4 or a named float
+type holding 1e6 is an error too. The last two are also errors for an integer type. A string
+may omit the digits before or after the point (`".5"`, `"5."`) and have surrounding
+whitespace; it is sent as given.
 
 A `time.Time` is sent as `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date
 or time of day, each with its zone. A zone offset in XML has no seconds. A time whose offset
@@ -336,11 +337,12 @@ are the signed 16-, 32- and 64-bit integers, `unsignedShort`, `unsignedInt` and
 `unsignedInt`, which are 32-bit; pass larger values as `int64` or `uint64`, which are sent
 as `long` and `unsignedLong`. A fraction for an integer type is an error too, as is a finite
 `float64` beyond the range of `float` (about ±3.4e38) with `Type: "float"`; within it, the
-server gets more digits than a `float` holds and rounds. A negative zero is sent as `0` in the
-unsigned types. Strings are sent as given: neither their range nor their form is checked,
-except for `decimal`. There is no `ArrayOfUnsignedByte` in OPC XML-DA, which carries bytes as `base64Binary`
-(section 2.7.1), so the library doesn't know it as an array type: a `[]int{300}` with that
-`Type` is sent under that name with `int` elements, checked against the range of `int` only.
+server gets more digits than a `float` holds and rounds. A negative zero is sent as `0` in
+the unsigned types. Strings are sent as given: neither their range nor their form is
+checked, except for `decimal`. There is no `ArrayOfUnsignedByte` in OPC XML-DA, which
+carries bytes as `base64Binary` (section 2.7.1), so the library doesn't know it as an array
+type: a `[]int{300}` with that `Type` is sent under that name with `int` elements, checked
+against the range of `int` only.
 
 `Write` does not check that the Go type matches a set `Value.Type`, but it returns an error
 without contacting the server if the value can't be sent as that type at all: a pointer,
