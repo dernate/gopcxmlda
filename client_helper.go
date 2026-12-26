@@ -158,7 +158,7 @@ func send(ctx context.Context, s *Server, payload string, SOAPAction string) ([]
 
 	var errReturn error
 	if resp.StatusCode != http.StatusOK {
-		errReturn = errors.Join(errReturn, fmt.Errorf("unexpected response status: %s", resp.Status))
+		errReturn = errors.Join(errReturn, fmt.Errorf("unexpected response status: %s", shorten(resp.Status)))
 	}
 	limit := s.maxResponseBytes()
 	respbody, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, limit))

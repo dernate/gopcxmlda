@@ -47,6 +47,25 @@ func TestRedirectErrorIsShort(t *testing.T) {
 	}
 }
 
+// TestStatusErrorIsShort pins down the same for a status that is no redirect: its text is
+// cut like the one of a redirect.
+func TestStatusErrorIsShort(t *testing.T) {
+	s, _ := rawServer(t, "HTTP/1.1 500 "+strings.Repeat("s", 100<<10)+"\r\nContent-Length: 0\r\n\r\n")
+	_, err := callWrite(s)
+	if err == nil {
+		t.Fatal("expected an error for a status other than 200")
+	}
+	msg := err.Error()
+	if len(msg) > 1<<10 {
+		t.Errorf("expected at most 1 KiB, got %d bytes", len(msg))
+	}
+	for _, want := range []string{"unexpected response status: 500 sss", "… (truncated)"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("expected the error to contain %q, got: %.300s", want, msg)
+		}
+	}
+}
+
 // TestLogEntryIsShort pins down that one response can't write an arbitrarily long entry
 // to the log, while the error returned to the caller keeps the whole text.
 func TestLogEntryIsShort(t *testing.T) {
