@@ -554,5 +554,7 @@ reads the item's current value, writes exactly that value back in the item's own
 (the element types of an `ArrayOfAnyType` can differ, see [Write](#write)), and reads again
 to check that nothing changed.
 
-`go test -fuzz=FuzzValueUnmarshalXML` searches for inputs that make value decoding
-panic, beyond the seed corpus that runs with every `go test`.
+Beyond the seed corpus that runs with every `go test`, `go test -fuzz='^FuzzValueUnmarshalXML$'`
+searches for inputs that make value decoding panic, `-fuzz='^FuzzWriteRoundTrip$'` for written
+values that aren't read back as documented, and `-fuzz='^FuzzResponse$'` for responses that
+make a method panic, hang or return a contradictory result.
