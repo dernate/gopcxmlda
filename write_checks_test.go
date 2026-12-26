@@ -395,3 +395,42 @@ func TestHoldTimeOutsideTheYearsIsAnError(t *testing.T) {
 		}
 	}
 }
+
+// TestErrorForANumberInAnotherTextForm pins down what the error says for a number refused
+// because of its text: that the text is no integer literal, not that the number isn't whole,
+// and the type of the value. A nil pointer is reported by its type.
+func TestErrorForANumberInAnotherTextForm(t *testing.T) {
+	discardLog(t)
+	type level float64
+	r := newWriteRecorder(t)
+	for _, tc := range []struct {
+		value TValue
+		want  []string
+	}{
+		{TValue{Type: "int", Value: 1.5}, []string{"float64", "int", `"1.5" is not an integer literal`}},
+		{TValue{Type: "int", Value: big.NewFloat(1e6)}, []string{"*big.Float", "int", `"1e+06" is not an integer literal`}},
+		{TValue{Type: "long", Value: big.NewFloat(123456789)}, []string{"*big.Float", "long", `"1.23456789e+08" is not an integer literal`}},
+		{TValue{Type: "int", Value: big.NewRat(4, 1)}, []string{"*big.Rat", "int", `"4/1" is not an integer literal`}},
+		{TValue{Type: "short", Value: level(1e6)}, []string{"gopcxmlda.level", "short", `"1e+06" is not an integer literal`}},
+		{TValue{Type: "ArrayOfInt", Value: []interface{}{1, math.NaN()}}, []string{"element 1", "float64", `"NaN" is not an integer literal`}},
+		{TValue{Type: "ArrayOfInt", Value: []*big.Float{nil}}, []string{"element 0", "*big.Float"}},
+		{TValue{Type: "ArrayOfInt", Value: []interface{}{1, (*big.Rat)(nil)}}, []string{"element 1", "*big.Rat"}},
+		{TValue{Type: "int", Value: (*big.Float)(nil)}, []string{"*big.Float"}},
+	} {
+		err := r.send(t, tc.value)
+		if err == nil {
+			t.Errorf("%T(%v): expected an error", tc.value.Value, tc.value.Value)
+			continue
+		}
+		for _, want := range append(tc.want, "Plant/A0") {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%T(%v): expected %q in the error, got: %v", tc.value.Value, tc.value.Value, want, err)
+			}
+		}
+		for _, misleading := range []string{"whole number", "<nil>"} {
+			if strings.Contains(err.Error(), misleading) {
+				t.Errorf("%T(%v): unexpected %q in the error: %v", tc.value.Value, tc.value.Value, misleading, err)
+			}
+		}
+	}
+}

@@ -841,7 +841,7 @@ func checkNumberFits(typ string, value interface{}) error {
 				return nil // not a number, so nothing is known about its text
 			}
 		}
-		return fmt.Errorf("%s can't be written as %s, which takes a whole number", text, typ)
+		return fmt.Errorf("a value of type %T can't be written as %s: its text %q is not an integer literal", value, typ, text)
 	}
 	if number.Cmp(big.NewInt(lowest)) >= 0 && number.Cmp(new(big.Int).SetUint64(highest)) <= 0 {
 		return nil
