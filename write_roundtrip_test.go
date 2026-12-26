@@ -669,6 +669,19 @@ var fuzzedShapes = func() []struct {
 	}
 }()
 
+// shapeOf returns the index in fuzzedShapes of the shape that writes values of the Go type of
+// sample, so that a seed doesn't depend on the order of the shapes.
+func shapeOf(f *testing.F, sample interface{}) byte {
+	f.Helper()
+	for i, shape := range fuzzedShapes {
+		if reflect.TypeOf(shape.value(fuzzedInput{})) == reflect.TypeOf(sample) {
+			return byte(i)
+		}
+	}
+	f.Fatalf("no shape writes a %T", sample)
+	return 0
+}
+
 // FuzzWriteRoundTrip checks the property of TestWrittenValuesAreReadBackAsDocumented for
 // generated values: Write either returns an error without contacting the server, or sends a
 // well-formed request whose value is read back as documented. The seeds cover every Go type
@@ -684,9 +697,9 @@ func FuzzWriteRoundTrip(f *testing.F) {
 			}
 		}
 	}
-	f.Add(byte(13), byte(0), int64(0), uint64(0), 0.0, "\xff", []byte(nil))
-	f.Add(byte(20), byte(1), int64(math.MinInt64), uint64(math.MaxUint64), math.Inf(1), "\uFFFF", []byte{})
-	f.Add(byte(22), byte(0), int64(math.MaxInt64), uint64(math.MaxUint64), math.NaN(), "", []byte("x"))
+	f.Add(shapeOf(f, ""), byte(0), int64(0), uint64(0), 0.0, "\xff", []byte(nil))
+	f.Add(shapeOf(f, []string{}), byte(1), int64(math.MinInt64), uint64(math.MaxUint64), math.Inf(1), "\uFFFF", []byte{})
+	f.Add(shapeOf(f, []interface{}{}), byte(0), int64(math.MaxInt64), uint64(math.MaxUint64), math.NaN(), "", []byte("x"))
 
 	r := newWriteRecorder(f)
 	f.Fuzz(func(t *testing.T, goType, declared byte, i int64, u uint64, fl float64, s string, b []byte) {
