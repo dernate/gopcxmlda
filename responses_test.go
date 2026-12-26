@@ -751,27 +751,113 @@ func TestEmptyNumberOfFailedItemIsNil(t *testing.T) {
 	})
 }
 
-// TestFailedItemStaysFailFastOtherwise pins down that TestEmptyNumberOfFailedItemIsNil
-// describes the only exception: everything else that can't be decoded, on a failed item or
+// TestEmptyUntypedOrTimeValueOfFailedItemIsNil is TestEmptyNumberOfFailedItemIsNil for a
+// <Value> without a type and for an empty dateTime, date or time. A type whose empty form
+// is decoded anyway keeps its result.
+func TestEmptyUntypedOrTimeValueOfFailedItemIsNil(t *testing.T) {
+	xsd := func(typ string, value interface{}) TValue { return TValue{Type: typ, Namespace: "xsd", Value: value} }
+	cases := map[string]struct {
+		value string
+		want  TValue
+	}{
+		"untyped":             {`<Value/>`, TValue{}},
+		"untyped, end tag":    {`<Value></Value>`, TValue{}},
+		"untyped whitespace":  {"<Value> \r\n\t </Value>", TValue{}},
+		"untyped comment":     {`<Value><!-- none --></Value>`, TValue{}},
+		"dateTime":            {`<Value xsi:type="xsd:dateTime"/>`, xsd("dateTime", nil)},
+		"date":                {`<Value xsi:type="xsd:date"/>`, xsd("date", nil)},
+		"time":                {`<Value xsi:type="xsd:time"/>`, xsd("time", nil)},
+		"dateTime whitespace": {"<Value xsi:type=\"xsd:dateTime\"> \n </Value>", xsd("dateTime", nil)},
+		"date whitespace":     {"<Value xsi:type=\"xsd:date\"> \n </Value>", xsd("date", nil)},
+		// Of two <Value> elements the last one counts, so nothing of the first may be left.
+		"untyped second Value": {`<Value xsi:type="xsd:int">5</Value><Value/>`, TValue{}},
+		"untyped after array":  {`<Value xsi:type="ns1:ArrayOfInt"><int>5</int></Value><Value/>`, TValue{}},
+		"dateTime second Value": {`<Value xsi:type="ns1:ArrayOfInt"><int>5</int></Value><Value xsi:type="xsd:dateTime"/>`,
+			xsd("dateTime", nil)},
+
+		"string":       {`<Value xsi:type="xsd:string"/>`, xsd("string", "")},
+		"duration":     {`<Value xsi:type="xsd:duration"/>`, xsd("duration", "")},
+		"QName":        {`<Value xsi:type="xsd:QName"/>`, xsd("QName", "")},
+		"base64Binary": {`<Value xsi:type="xsd:base64Binary"/>`, xsd("base64Binary", []byte{})},
+		"OPCQuality": {`<Value xsi:type="ns1:OPCQuality"/>`, TValue{Type: "OPCQuality", Namespace: "ns1",
+			Value: TQuality{QualityField: "good", LimitField: "none", VendorField: "0"}}},
+	}
+	for name, tc := range cases {
+		for call, c := range callsWithItems {
+			t.Run(name+"/"+call, func(t *testing.T) {
+				s := bodyServer(t, c.body(`ItemName="Plant/B" ResultID="E_WRITEONLY"`, tc.value,
+					`ItemName="Plant/Power"`, `<Value xsi:type="xsd:int">74</Value>`))
+				response, items, err := c.do(s, failedAndGoodItem)
+				var opcErr *OpcResponseError
+				if !errors.As(err, &opcErr) || opcErr.Id != "E_WRITEONLY" {
+					t.Fatalf("expected an *OpcResponseError for E_WRITEONLY, got: %v", err)
+				}
+				want := []TItem{
+					{ItemName: "Plant/B", Error: "E_WRITEONLY", Value: tc.want},
+					{ItemName: "Plant/Power", Value: xsd("int", 74)},
+				}
+				if !reflect.DeepEqual(items, want) {
+					t.Errorf("expected %+v, got %+v", want, items)
+				}
+				if subscribe, ok := response.(TSubscribe); ok && subscribe.Response.ServerSubHandle != "sub-7" {
+					t.Errorf("expected the ServerSubHandle to be kept, got %q", subscribe.Response.ServerSubHandle)
+				}
+			})
+		}
+		t.Run(name+"/GetProperties", func(t *testing.T) {
+			s := bodyServer(t, `<GetPropertiesResponse `+valueNamespaces+`><PropertyLists ItemName="Plant/B">`+
+				`<Properties Name="value" ResultID="E_WRITEONLY">`+tc.value+`</Properties></PropertyLists></GetPropertiesResponse>`)
+			crh := ""
+			r, err := s.GetProperties(context.Background(), []TItem{{ItemName: "Plant/B"}}, TPropertyOptions{}, &crh, "")
+			var opcErr *OpcResponseError
+			if !errors.As(err, &opcErr) || opcErr.Id != "E_WRITEONLY" {
+				t.Fatalf("expected an *OpcResponseError for E_WRITEONLY, got: %v", err)
+			}
+			want := []TProperties{{Name: "value", ResultId: "E_WRITEONLY", Value: tc.want}}
+			if got := r.Response.PropertyList[0].Properties; !reflect.DeepEqual(got, want) {
+				t.Errorf("expected %+v, got %+v", want, got)
+			}
+		})
+	}
+}
+
+// TestFailedItemStaysFailFastOtherwise pins down that TestEmptyNumberOfFailedItemIsNil and
+// TestEmptyUntypedOrTimeValueOfFailedItemIsNil describe the only exceptions: everything else that can't be decoded, on a failed item or
 // not, still discards the response.
 func TestFailedItemStaysFailFastOtherwise(t *testing.T) {
 	const emptyDouble = `<Value xsi:type="xsd:double"/>`
 	for name, tc := range map[string]struct{ attrs, value string }{
-		"no ResultID":               {``, emptyDouble},
-		"empty second Value":        {``, `<Value xsi:type="xsd:double">1</Value>` + emptyDouble},
-		"empty ResultID":            {`ResultID=""`, emptyDouble},
-		"success code":              {`ResultID="S_CLAMP"`, emptyDouble},
-		"padded success code":       {`ResultID=" ns1:S_CLAMP&#10;"`, emptyDouble},
-		"garbage number":            {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:double">abc</Value>`},
-		"garbage boolean":           {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:boolean">abc</Value>`},
-		"child element":             {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:int"><int>5</int></Value>`},
-		"empty array element":       {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfDouble"><double/></Value>`},
-		"empty anyType element":     {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfAnyType"><anyType xsi:type="xsd:int"/></Value>`},
-		"empty dateTime":            {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:dateTime"/>`},
-		"empty date":                {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:date"/>`},
-		"empty time":                {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:time"/>`},
-		"no type":                   {`ResultID="E_FAIL"`, `<Value/>`},
-		"other item without a code": {`ResultID="E_FAIL"/><Items ItemName="Plant/C"`, emptyDouble},
+		"no ResultID":                   {``, emptyDouble},
+		"empty second Value":            {``, `<Value xsi:type="xsd:double">1</Value>` + emptyDouble},
+		"empty ResultID":                {`ResultID=""`, emptyDouble},
+		"success code":                  {`ResultID="S_CLAMP"`, emptyDouble},
+		"padded success code":           {`ResultID=" ns1:S_CLAMP&#10;"`, emptyDouble},
+		"garbage number":                {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:double">abc</Value>`},
+		"garbage boolean":               {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:boolean">abc</Value>`},
+		"child element":                 {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:int"><int>5</int></Value>`},
+		"empty array element":           {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfDouble"><double/></Value>`},
+		"empty anyType element":         {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfAnyType"><anyType xsi:type="xsd:int"/></Value>`},
+		"untyped, no ResultID":          {``, `<Value/>`},
+		"untyped, empty ResultID":       {`ResultID=""`, `<Value/>`},
+		"untyped, success code":         {`ResultID="S_CLAMP"`, `<Value/>`},
+		"untyped with text":             {`ResultID="E_FAIL"`, `<Value>5</Value>`},
+		"untyped with child":            {`ResultID="E_FAIL"`, `<Value><int>5</int></Value>`},
+		"dateTime, no ResultID":         {``, `<Value xsi:type="xsd:dateTime"/>`},
+		"dateTime, empty ResultID":      {`ResultID=""`, `<Value xsi:type="xsd:dateTime"/>`},
+		"dateTime, success code":        {`ResultID="S_CLAMP"`, `<Value xsi:type="xsd:dateTime"/>`},
+		"date, no ResultID":             {``, `<Value xsi:type="xsd:date"/>`},
+		"date, success code":            {`ResultID="S_CLAMP"`, `<Value xsi:type="xsd:date"/>`},
+		"time, no ResultID":             {``, `<Value xsi:type="xsd:time"/>`},
+		"time, success code":            {`ResultID="S_CLAMP"`, `<Value xsi:type="xsd:time"/>`},
+		"garbage dateTime":              {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:dateTime">abc</Value>`},
+		"garbage date":                  {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:date">abc</Value>`},
+		"garbage time":                  {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:time">abc</Value>`},
+		"dateTime with child":           {`ResultID="E_FAIL"`, `<Value xsi:type="xsd:dateTime"><dateTime/></Value>`},
+		"empty ArrayOfDateTime element": {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfDateTime"><dateTime/></Value>`},
+		"empty anyType dateTime":        {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfAnyType"><anyType xsi:type="xsd:dateTime"/></Value>`},
+		"untyped anyType element":       {`ResultID="E_FAIL"`, `<Value xsi:type="ns1:ArrayOfAnyType"><anyType/></Value>`},
+		"type named nil":                {`ResultID="E_FAIL"`, `<Value xsi:type="xsi:nil"/>`},
+		"other item without a code":     {`ResultID="E_FAIL"/><Items ItemName="Plant/C"`, emptyDouble},
 	} {
 		for call, c := range callsWithItems {
 			if call == "Subscribe" && name == "other item without a code" {
@@ -833,9 +919,13 @@ func TestEmptyNumberOfFailedPropertyIsNil(t *testing.T) {
 			}
 		})
 		for what, property := range map[string]string{
-			"no ResultID":    `<Properties Name="value"><Value xsi:type="xsd:double"/></Properties>`,
-			"success code":   `<Properties Name="value" ResultID="S_CLAMP"><Value xsi:type="xsd:double"/></Properties>`,
-			"garbage number": `<Properties Name="value" ResultID="E_FAIL"><Value xsi:type="xsd:double">abc</Value></Properties>`,
+			"no ResultID":            `<Properties Name="value"><Value xsi:type="xsd:double"/></Properties>`,
+			"success code":           `<Properties Name="value" ResultID="S_CLAMP"><Value xsi:type="xsd:double"/></Properties>`,
+			"garbage number":         `<Properties Name="value" ResultID="E_FAIL"><Value xsi:type="xsd:double">abc</Value></Properties>`,
+			"untyped, no ResultID":   `<Properties Name="value"><Value/></Properties>`,
+			"untyped, success code":  `<Properties Name="value" ResultID="S_CLAMP"><Value/></Properties>`,
+			"dateTime, no ResultID":  `<Properties Name="value"><Value xsi:type="xsd:dateTime"/></Properties>`,
+			"dateTime, success code": `<Properties Name="value" ResultID="S_CLAMP"><Value xsi:type="xsd:dateTime"/></Properties>`,
 		} {
 			t.Run(name+"/"+what, func(t *testing.T) {
 				response, _, err := call(t, property+other)

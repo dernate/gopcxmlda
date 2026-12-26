@@ -153,10 +153,11 @@ empty element of a numeric or boolean array, even one marked `xsi:nil`.
 
 The exception is an item, or a property in `Browse` and `GetProperties`, whose own
 `ResultID` is an error code (see [Errors](#errors)). The server has then already said that
-there may be no useful value, so an empty number or boolean gives a `nil` value: the
-response is kept and returned along with the `*OpcResponseError`. The exception does not
-extend to empty elements of an array, to an empty `dateTime`, `date` or `time`, to a
-`<Value/>` without `xsi:type`, or to content that isn't empty but invalid.
+there may be no useful value, so an empty number, boolean, `dateTime`, `date` or `time` and
+an empty `<Value/>` without `xsi:type` give a `nil` value: the response is kept and returned
+along with the `*OpcResponseError`. The exception does not extend to empty elements of an
+array, or to content that isn't empty but invalid. Without an error code, an empty
+`dateTime`, `date` or `time` and a `<Value/>` without `xsi:type` can't be decoded either.
 
 Any other value that can't be decoded, for whatever reason, discards the whole response.
 This applies to `Write`, `Subscribe` and `SubscriptionPolledRefresh` as well, where the

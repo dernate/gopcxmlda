@@ -68,8 +68,9 @@ func isNilElement(attrs []xml.Attr) bool {
 // either single or array values.
 // Array values are handled by the decodeArrayOf function, whereas single values
 // are handled by the switch statement that handles the different types.
-// A null value (xsi:nil="true") is not decoded at all: Value stays nil. Otherwise an
-// empty number or boolean is an error, which only resultValue makes an exception to.
+// A null value (xsi:nil="true") is not decoded at all: Value stays nil. Otherwise a missing
+// xsi:type and an empty number, boolean, dateTime, date or time are errors. If the element
+// is empty, that error is an emptyValueError, to which only resultValue makes an exception.
 func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 	isNil := isNilElement(start.Attr)
 	typeAttr := findTypeAttr(start.Attr)
@@ -78,7 +79,12 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 			v.Type, v.Namespace, v.Value = "", "", nil
 			return d.Skip()
 		}
-		return fmt.Errorf("gopcxmlda: missing xsi:type attribute on <%s> element", start.Name.Local)
+		v.Type, v.Namespace = "", ""
+		missing := fmt.Sprintf("gopcxmlda: missing xsi:type attribute on <%s> element", start.Name.Local)
+		if text, hasChildren, err := decodeText(d, &start); err == nil && text == "" && !hasChildren {
+			return emptyValueError(missing)
+		}
+		return errors.New(missing)
 	}
 	// xsi:type is a QName. It is usually prefixed ("xsd:int", "ns1:ArrayOfDouble"), but
 	// may also be unprefixed when the type is in the default namespace - the form the
@@ -131,18 +137,20 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 			return err
 		}
 		v.Value = data
-	case "dateTime":
-		var data xsdDateTime
-		if err := d.DecodeElement(&data, &start); err != nil {
+	case "dateTime", "date", "time":
+		text, hasChildren, err := decodeText(d, &start)
+		if err != nil {
 			return err
 		}
-		v.Value = time.Time(data)
-	case "date", "time":
-		var data string
-		if err := d.DecodeElement(&data, &start); err != nil {
-			return err
+		var parsed time.Time
+		if v.Type == "dateTime" {
+			parsed, err = parseXsdDateTime(text)
+		} else {
+			parsed, err = parseXsdDateOrTime(v.Type, text)
 		}
-		parsed, err := parseXsdDateOrTime(v.Type, data)
+		if err != nil && text == "" && !hasChildren {
+			return emptyValueError(err.Error())
+		}
 		if err != nil {
 			return err
 		}
@@ -209,9 +217,10 @@ func (v *TValue) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
 }
 
 // resultValue decodes the <Value> of an item or property into value. If failed is set, i.e.
-// the item has an error code, an empty number or boolean is no value, like xsi:nil="true",
-// instead of an error: the server has already said that there is no usable one. It is only
-// used while decoding, so that TValue needs no field for this.
+// the item has an error code, an empty number, boolean, dateTime, date or time and an empty
+// <Value> without a type are no value, like xsi:nil="true", instead of an error: the server
+// has already said that there is no usable one. It is only used while decoding, so that
+// TValue needs no field for this.
 type resultValue struct {
 	value  *TValue
 	failed bool
@@ -366,11 +375,22 @@ func (v *TValue) decodeArrayOf(d *xml.Decoder, start *xml.StartElement) error {
 	}
 }
 
-// emptyValueError is the error for a number or boolean without any content. It holds what
-// is empty.
+// emptyValueError is the error for a value without any content that needs some, see
+// resultValue. It holds the message.
 type emptyValueError string
 
-func (e emptyValueError) Error() string { return "gopcxmlda: empty " + string(e) }
+func (e emptyValueError) Error() string { return string(e) }
+
+// decodeText reads the element start and returns its text without surrounding whitespace,
+// and whether it has child elements, whose content is not part of the text.
+func decodeText(d *xml.Decoder, start *xml.StartElement) (text string, hasChildren bool, err error) {
+	var content struct {
+		Text     string     `xml:",chardata"`
+		Children []struct{} `xml:",any"`
+	}
+	err = d.DecodeElement(&content, start)
+	return strings.TrimSpace(content.Text), len(content.Children) > 0, err
+}
 
 // decodeNumberOrBool decodes the element start into dst, a pointer to a bool, an integer
 // or a float, like encoding/xml does, except that empty content is an error: it is in the
@@ -378,19 +398,15 @@ func (e emptyValueError) Error() string { return "gopcxmlda: empty " + string(e)
 // what names the value in that error, which is an emptyValueError unless the element has
 // child elements.
 func decodeNumberOrBool(d *xml.Decoder, start *xml.StartElement, what string, dst interface{}) error {
-	var content struct {
-		Text     string     `xml:",chardata"`
-		Children []struct{} `xml:",any"`
-	}
-	if err := d.DecodeElement(&content, start); err != nil {
+	text, hasChildren, err := decodeText(d, start)
+	if err != nil {
 		return err
 	}
-	text := strings.TrimSpace(content.Text)
-	if text == "" && len(content.Children) > 0 {
+	if text == "" && hasChildren {
 		return fmt.Errorf("gopcxmlda: empty %s with child elements", what)
 	}
 	if text == "" {
-		return emptyValueError(what)
+		return emptyValueError("gopcxmlda: empty " + what)
 	}
 	target := reflect.ValueOf(dst).Elem()
 	switch target.Kind() {
