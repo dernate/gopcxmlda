@@ -86,27 +86,36 @@ type xmlOptions struct {
 
 // newXmlOptions returns nil (and therefore renders nothing) when options is empty,
 // matching the previous behavior of only emitting the Options element when needed.
-func newXmlOptions(namespace, elementName string, options map[string]interface{}) *xmlOptions {
+func newXmlOptions(namespace, elementName string, options map[string]interface{}) (*xmlOptions, error) {
 	if len(options) == 0 {
-		return nil
+		return nil, nil
+	}
+	attrs, err := optionAttrs(options)
+	if err != nil {
+		return nil, err
 	}
 	return &xmlOptions{
 		XMLName: xml.Name{Local: namespace + ":" + elementName},
-		Attrs:   optionAttrs(options),
-	}
+		Attrs:   attrs,
+	}, nil
 }
 
 // optionAttrs renders options as attributes. A time.Time, e.g. a RequestDeadline, is
-// written as an xsd:dateTime in UTC instead of in Go's default format.
-func optionAttrs(options map[string]interface{}) []xml.Attr {
+// written as an xsd:dateTime in UTC instead of in Go's default format; one that has no such
+// form is an error, see formatXsdTime.
+func optionAttrs(options map[string]interface{}) ([]xml.Attr, error) {
 	attrs := make([]xml.Attr, 0, len(options))
 	for key, value := range options {
 		if t, ok := value.(time.Time); ok {
-			value = t.UTC().Format(time.RFC3339Nano)
+			text, err := formatXsdTime("dateTime", t.UTC())
+			if err != nil {
+				return nil, fmt.Errorf("gopcxmlda: option %q: %w", key, err)
+			}
+			value = text
 		}
 		attrs = append(attrs, xml.Attr{Name: xml.Name{Local: key}, Value: fmt.Sprintf("%v", value)})
 	}
-	return attrs
+	return attrs, nil
 }
 
 // mergeOptions returns a new map containing options plus extra, without mutating
@@ -198,10 +207,14 @@ func buildReadPayload(s *Server, ClientRequestHandle *string, ClientItemHandles 
 	mergedOpts := mergeOptions(s.withLocaleID(options), map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
 	})
+	xmlOpts, err := newXmlOptions(namespace, "Options", mergedOpts)
+	if err != nil {
+		return "", err
+	}
 
 	body := xmlReadRequest{
 		XMLName: xml.Name{Local: namespace + ":Read"},
-		Options: newXmlOptions(namespace, "Options", mergedOpts),
+		Options: xmlOpts,
 		ItemList: xmlItemList{
 			XMLName: xml.Name{Local: namespace + ":ItemList"},
 			MaxAge:  listMaxAge,
@@ -409,7 +422,7 @@ func formatXsdScalar(typ string, value interface{}) (string, error) {
 func formatXsdText(typ string, value interface{}) (string, error) {
 	switch v := value.(type) {
 	case time.Time:
-		return formatXsdTime(typ, v), nil
+		return formatXsdTime(typ, v)
 	case float32:
 		return formatXsdFloat(typ, float64(v), 32)
 	case float64:
@@ -421,21 +434,36 @@ func formatXsdText(typ string, value interface{}) (string, error) {
 	}
 }
 
+// maxZoneOffset is the largest offset from UTC of a zone designator in either direction, in
+// seconds, see validZone.
+const maxZoneOffset = 14 * 60 * 60
+
 // formatXsdTime renders t as an xsd:date or xsd:time or, for any other typ, an xsd:dateTime,
 // in its own zone. A zone designator has no seconds, so a time whose offset does (historical
 // local mean times) is rendered as the same instant in UTC. A date is no instant: it keeps its
 // day, and its offset loses the seconds.
-func formatXsdTime(typ string, t time.Time) string {
-	if typ == "date" {
-		return t.Format("2006-01-02Z07:00")
+// A zone offset beyond 14:00 is an error, as is a year outside 0 to 9999, except for a time,
+// which has no year. XML Schema 1.0 has no year 0, but time.Parse and thus the decoder do.
+func formatXsdTime(typ string, t time.Time) (string, error) {
+	_, offset := t.Zone()
+	if offset < -maxZoneOffset || offset > maxZoneOffset {
+		return "", fmt.Errorf("a time with a zone offset of %v can't be written, XML Schema allows at most 14:00 in either direction",
+			time.Duration(offset)*time.Second)
 	}
-	if _, offset := t.Zone(); offset%60 != 0 {
+	if offset%60 != 0 && typ != "date" {
 		t = t.UTC()
 	}
 	if typ == "time" {
-		return t.Format("15:04:05.999999999Z07:00")
+		return t.Format("15:04:05.999999999Z07:00"), nil
 	}
-	return t.Format(time.RFC3339Nano)
+	// Not by t.Year(), an int that can overflow on 32-bit platforms.
+	if t.Before(time.Date(0, 1, 1, 0, 0, 0, 0, t.Location())) || !t.Before(time.Date(10000, 1, 1, 0, 0, 0, 0, t.Location())) {
+		return "", fmt.Errorf("a time in year %d can't be written, the year must be between 0 and 9999", t.Year())
+	}
+	if typ == "date" {
+		return t.Format("2006-01-02Z07:00"), nil
+	}
+	return t.Format(time.RFC3339Nano), nil
 }
 
 func isWhole(f float64) bool {
@@ -525,11 +553,15 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 	mergedOpts := mergeOptions(s.withLocaleID(options), map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
 	})
+	xmlOpts, err := newXmlOptions(namespace, "Options", mergedOpts)
+	if err != nil {
+		return "", err
+	}
 
 	body := xmlWriteRequest{
 		XMLName:             xml.Name{Local: namespace + ":Write"},
 		ReturnValuesOnReply: true,
-		Options:             newXmlOptions(namespace, "Options", mergedOpts),
+		Options:             xmlOpts,
 		ItemList: xmlWriteItemList{
 			XMLName: xml.Name{Local: namespace + ":ItemList"},
 			Items:   writeItems,
@@ -610,12 +642,16 @@ func buildSubscribePayload(namespace string, items []TItem, ClientRequestHandle 
 	mergedOpts := mergeOptions(options, map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
 	})
+	xmlOpts, err := newXmlOptions(namespace, "Options", mergedOpts)
+	if err != nil {
+		return "", err
+	}
 
 	body := xmlSubscribeRequest{
 		XMLName:              xml.Name{Local: namespace + ":Subscribe"},
 		ReturnValuesOnReply:  returnValuesOnReply,
 		SubscriptionPingRate: subscriptionPingRate,
-		Options:              newXmlOptions(namespace, "Options", mergedOpts),
+		Options:              xmlOpts,
 		ItemList: xmlSubscribeItemList{
 			XMLName:  xml.Name{Local: namespace + ":ItemList"},
 			Type:     namespace + ":SubscribeRequestItemList",
@@ -665,13 +701,17 @@ func buildSubscriptionPolledRefreshPayload(serverSubHandle string, namespace str
 	mergedOpts := mergeOptions(options, map[string]interface{}{
 		"ClientRequestHandle": *ClientRequestHandle,
 	})
+	xmlOpts, err := newXmlOptions(namespace, "Options", mergedOpts)
+	if err != nil {
+		return "", err
+	}
 
 	body := xmlSubscriptionPolledRefreshRequest{
 		XMLName:        xml.Name{Local: namespace + ":SubscriptionPolledRefresh"},
 		HoldTime:       holdTime,
 		ReturnAllItems: false,
 		WaitTime:       500,
-		Options:        newXmlOptions(namespace, "Options", mergedOpts),
+		Options:        xmlOpts,
 		ServerSubHandles: xmlServerSubHandles{
 			XMLName: xml.Name{Local: namespace + ":ServerSubHandles"},
 			Value:   serverSubHandle,
@@ -689,13 +729,21 @@ func calcHoldTime(subscriptionPingRate uint, ServerTime TServerTime) (string, er
 	if ServerTime.UseClientTime {
 		now := time.Now()
 		next := now.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-		return formatXsdTime("dateTime", next), nil
+		holdTime, err := formatXsdTime("dateTime", next)
+		if err != nil {
+			return "", fmt.Errorf("gopcxmlda: HoldTime: %w", err)
+		}
+		return holdTime, nil
 	}
 	if ServerTime.ServerTime.IsZero() {
 		return "", nil
 	}
 	next := ServerTime.ServerTime.Add(time.Duration(subscriptionPingRate) * time.Millisecond)
-	return formatXsdTime("dateTime", next), nil
+	holdTime, err := formatXsdTime("dateTime", next)
+	if err != nil {
+		return "", fmt.Errorf("gopcxmlda: HoldTime: %w", err)
+	}
+	return holdTime, nil
 }
 
 type xmlItemID struct {

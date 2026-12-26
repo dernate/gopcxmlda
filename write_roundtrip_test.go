@@ -183,8 +183,14 @@ func promisedScalar(typ string, value interface{}, element bool) (interface{}, p
 		}
 	case time.Time:
 		_, offset := v.Zone()
+		if offset < -14*3600 || offset > 14*3600 {
+			return nil, refused
+		}
 		if offset%60 != 0 && typ != "date" { // sent in UTC
 			v, offset = v.UTC(), 0
+		}
+		if typ != "time" && (v.Year() < 0 || v.Year() > 9999) {
+			return nil, refused
 		}
 		zone := time.FixedZone("", offset/60*60)
 		switch typ {
@@ -458,20 +464,23 @@ func roundTripValues() []interface{} {
 	west := time.Date(2024, 2, 29, 0, 0, 0, 5e8, time.FixedZone("", -(3*3600+30*60)))
 	localMean := time.Date(1890, 1, 1, 0, 0, 0, 0, time.FixedZone("", 53*60+28))
 	localMeanWest := time.Date(1890, 1, 1, 23, 59, 59, 1, time.FixedZone("", -(44*60+30)))
+	tooFarEast := time.Date(2026, 9, 25, 15, 38, 6, 0, time.FixedZone("", 14*3600+60))
+	year10000 := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
 	wide := uint64(math.MaxUint32) + 1 // more than an unsignedInt, if uint has 64 bits
 	values := []interface{}{
 		false, true,
 		"", "text", " padded\t", "a < b && c > \"d\" 'e' ]]>", "line\nbreak\r\n", "Größe 20 °C 温度 😀", "\uFFFD",
 		"\x00", "bell \a", "\uFFFE", "\xff",
 		[]byte(nil), []byte{}, []byte{0}, []byte{0, 127, 128, 255},
-		utc, fraction, west, localMean, localMeanWest, time.Time{}, time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC),
+		utc, fraction, west, localMean, localMeanWest, tooFarEast, year10000, year10000.AddDate(-10000, 0, 0),
+		year10000.AddDate(-10001, 0, 0), time.Time{}, time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC),
 		float32(0), float32(math.Copysign(0, -1)), float32(1.5), float32(-0.1), float32(16777216), float32(math.MaxFloat32),
 		float32(math.SmallestNonzeroFloat32), float32(math.Inf(1)), float32(math.Inf(-1)), float32(math.NaN()),
 		0.0, math.Copysign(0, -1), 2.25, -0.1, 1e6, 1e21, float64(1 << 60), math.MaxFloat64, math.SmallestNonzeroFloat64,
 		math.Inf(1), math.Inf(-1), math.NaN(),
 
 		[]bool{}, []bool{true, false}, []string{}, []string{"", "a<b", "温度"}, []string{"ok", "\x01"},
-		[]time.Time{}, []time.Time{utc, fraction, west, localMean},
+		[]time.Time{}, []time.Time{utc, fraction, west, localMean}, []time.Time{utc, year10000}, []interface{}{[]time.Time{tooFarEast}},
 		[]float32{}, []float32{0, -0.1, math.MaxFloat32}, []float32{float32(math.Inf(-1)), float32(math.NaN())},
 		[]float64{}, []float64{1, -2}, []float64{0, -0.1, math.MaxFloat64}, []float64{math.Inf(1), math.NaN()},
 
@@ -598,14 +607,14 @@ type fuzzedInput struct {
 	b []byte
 }
 
-// time returns a time with a four-digit year and a zone of up to 14 hours, in every other
-// case of whole minutes.
+// time returns a time in the years -1000 to 11000 and a zone of up to 15 hours, in every
+// other case of whole minutes.
 func (in fuzzedInput) time() time.Time {
-	first := time.Date(1, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
-	last := time.Date(9999, 12, 30, 0, 0, 0, 0, time.UTC).Unix()
+	first := time.Date(-1000, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
+	last := time.Date(11000, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
 	seconds := first + int64(uint64(in.i)%uint64(last-first))
-	offset := int(int64(in.u/1e9%1681)-840) * 60
-	if in.u/1e9/1681%2 == 1 {
+	offset := int(int64(in.u/1e9%1801)-900) * 60
+	if in.u/1e9/1801%2 == 1 {
 		offset = offset * 59 / 60
 	}
 	return time.Unix(seconds, int64(in.u%1e9)).In(time.FixedZone("", offset))

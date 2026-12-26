@@ -224,7 +224,7 @@ takes precedence; an empty string there is sent as it is and asks for the invari
 and `GetProperties` can't ask for the invariant locale.
 
 A `RequestDeadline` may be passed as a `time.Time`; it is sent as an
-`xsd:dateTime` in UTC.
+`xsd:dateTime` in UTC. A year outside 0 to 9999 is an error, and nothing is sent.
 
 With `"ReturnDiagnosticInfo": true` the server is asked for verbose, server-specific
 diagnostic information, which each returned item carries in `TItem.DiagnosticInfo`.
@@ -316,7 +316,9 @@ or after the point (`".5"`, `"5."`) and have surrounding whitespace; it is sent 
 A `time.Time` is sent as `dateTime`, or with `Type: "date"` or `Type: "time"` as only its date
 or time of day, each with its zone. A zone offset in XML has no seconds. A time whose offset
 does, such as the historical local mean time +00:53:28, is therefore sent as the same instant
-in UTC. A `date` is no instant: it keeps its day, with the offset cut to minutes.
+in UTC. A `date` is no instant: it keeps its day, with the offset cut to minutes. `Write`
+returns an error without contacting the server for a zone offset beyond 14 hours in either
+direction and, except for a `time`, which has no year, for a year outside 0 to 9999.
 
 A string value, like every other text, has to be one XML can carry, see
 [Text in requests](#text-in-requests).
@@ -419,7 +421,8 @@ if _, err := s.SubscriptionCancel(context.Background(), serverSubHandle, "ns1", 
 The third argument of `SubscriptionPolledRefresh` is a hold offset in milliseconds, not the
 ping rate of `Subscribe`: it is added to `TServerTime.ServerTime` (or, with
 `UseClientTime`, to the client's clock) to form the absolute `HoldTime`. Use the
-`ReplyTime` of the previous response. `WaitTime` is always 500 ms and `ReturnAllItems`
+`ReplyTime` of the previous response. A `HoldTime` that a `dateTime` can't express (see
+[Write](#write)) is an error, and nothing is sent. `WaitTime` is always 500 ms and `ReturnAllItems`
 false. The HTTP timeout (`Server.Timeout`, default 10 s, applied when the client is first
 created) must be longer than the hold offset plus 500 ms plus the network round trip.
 
