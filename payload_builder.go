@@ -611,6 +611,36 @@ type xmlWriteRequest struct {
 	ItemList            xmlWriteItemList
 }
 
+// returnValuesOnReplyOption is the key of Write's options map that sets the attribute of that
+// name. RequestOptions has no such attribute, so it is taken out of the options.
+const returnValuesOnReplyOption = "ReturnValuesOnReply"
+
+// splitReturnValuesOnReplyOption separates ReturnValuesOnReply, which is true if the key is
+// absent, from the options to render as <Options> attributes. The caller's map is left
+// untouched.
+func splitReturnValuesOnReplyOption(options map[string]interface{}) (bool, map[string]interface{}, error) {
+	raw, ok := options[returnValuesOnReplyOption]
+	if !ok {
+		return true, options, nil
+	}
+	rest := mergeOptions(options, nil)
+	delete(rest, returnValuesOnReplyOption)
+	switch value := raw.(type) {
+	case bool:
+		return value, rest, nil
+	case string:
+		switch strings.Trim(value, xmlWhitespace) {
+		case "true", "1":
+			return true, rest, nil
+		case "false", "0":
+			return false, rest, nil
+		}
+		return false, nil, fmt.Errorf("gopcxmlda: option %q: %q is not a boolean, must be \"true\", \"false\", \"1\" or \"0\"",
+			returnValuesOnReplyOption, value)
+	}
+	return false, nil, fmt.Errorf("gopcxmlda: option %q has unsupported type %T, want a bool", returnValuesOnReplyOption, raw)
+}
+
 func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequestHandle *string,
 	ClientItemHandles *[]string, options map[string]interface{}) (string, error) {
 	if err := checkHandleCount(len(items), *ClientItemHandles); err != nil {
@@ -619,9 +649,13 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 	if err := checkHasItems("Write", items); err != nil {
 		return "", err
 	}
+	returnValuesOnReply, options, err := splitReturnValuesOnReplyOption(options)
+	if err != nil {
+		return "", err
+	}
 
 	// make sure all items have a (correct) opc-xml-da type
-	items, err := setOpcXmlDaTypes(items)
+	items, err = setOpcXmlDaTypes(items)
 	if err != nil {
 		return "", err
 	}
@@ -655,7 +689,7 @@ func buildWritePayload(s *Server, namespace string, items []TItem, ClientRequest
 
 	body := xmlWriteRequest{
 		XMLName:             xml.Name{Local: namespace + ":Write"},
-		ReturnValuesOnReply: true,
+		ReturnValuesOnReply: returnValuesOnReply,
 		Options:             xmlOpts,
 		ItemList: xmlWriteItemList{
 			XMLName: xml.Name{Local: namespace + ":ItemList"},

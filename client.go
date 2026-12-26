@@ -176,19 +176,20 @@ func (s *Server) GetStatus(ctx context.Context, ClientRequestHandle *string, nam
 // Request options:
 //
 // The keys of the options map are sent verbatim as attributes of the request's <Options>
-// element (the exception is "MaxAge", see below), apart from XML whitespace around a key,
-// which is trimmed; a key that is empty then is left out, and two keys that are equal then
-// are an error. So is a value that is nil or a nil pointer, slice, map, channel or function,
-// even with a String method, and a slice, map, struct, pointer, channel or function without a
-// text form of its own, such as a String method. The exception is the "MaxAge" of Read, for
-// which only nil and a nil *int mean "not set". Otherwise only the form of keys and values is
-// checked, see Server. The attributes
-// of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
+// element (the exceptions are "MaxAge" of Read, see below, and "ReturnValuesOnReply" of
+// Write, see there), apart from XML whitespace around a key, which is trimmed; a key that is
+// empty then is left out, and two keys that are equal then are an error. So is a value that
+// is nil or a nil pointer, slice, map, channel or function, even with a String method, and a
+// slice, map, struct, pointer, channel or function without a text form of its own, such as a
+// String method. The exception is the "MaxAge" of Read, for which only nil and a nil *int
+// mean "not set". Otherwise only the form of keys and values is checked, see Server. The
+// attributes of the specification's RequestOptions, case-sensitive, are: ReturnErrorText,
 // ReturnDiagnosticInfo, ReturnItemTime, ReturnItemPath, ReturnItemName, RequestDeadline,
 // ClientRequestHandle and LocaleID. A key that isn't one of them, e.g. "WaitTime",
-// "ReturnAllItems", "ReturnValuesOnReply", "ItemPath" or "ReqType", does not set the
-// request attribute of that name. A RequestDeadline may be passed as a time.Time or a
-// *time.Time; it is sent as an xsd:dateTime in UTC. A year outside 0 to 9999 is an error.
+// "ReturnAllItems", "ItemPath" or "ReqType", does not set the request attribute of that name;
+// "ReturnValuesOnReply" does so for Write only. A RequestDeadline may be passed as a
+// time.Time or a *time.Time; it is sent as an xsd:dateTime in UTC. A year outside 0 to 9999
+// is an error.
 //
 // This applies to the options of Write, Subscribe and SubscriptionPolledRefresh as well.
 // The ClientRequestHandle parameter always replaces a "ClientRequestHandle" key. A
@@ -315,12 +316,19 @@ func (s *Server) Browse(ctx context.Context, itemPath string, ClientRequestHandl
 // - ClientRequestHandle (*string): The client request handle to use for the request.
 // - ClientItemHandles (*[]string): The client item handles to use for the request.
 // - namespace (string): The namespace to use for the request.
-// - options (map[string]interface{}): The options to use for the request, see Read.
+// - options (map[string]interface{}): The options to use for the request, see Read. "ReturnValuesOnReply" is one of Write only, see below.
 //
-// ReturnValuesOnReply is always sent as true. For a write-only item the specification says
-// that the server returns E_WRITEONLY and a null value (section 3.4.1), so Write returns an
-// *OpcResponseError naming that item although its value may have been written. The code is
-// about returning the value: don't repeat the write because of it alone.
+// The server is asked to read the items after the write and to return their values, unless the
+// options map has the key "ReturnValuesOnReply" with false: ReturnValuesOnReply is then sent as
+// false, and the returned items have no values. The key takes a bool or a string that is an
+// xsd:boolean ("true", "false", "1" or "0", with or without XML whitespace around it). Any
+// other value, also nil, is an error, and nothing is sent.
+//
+// With ReturnValuesOnReply true the specification says that the server returns E_WRITEONLY and
+// a null value for a write-only item (section 3.4.1), so Write returns an *OpcResponseError
+// naming that item although its value may have been written. The code is about returning the
+// value: don't repeat the write because of it alone. With false no value is returned, so that
+// this code is not to be expected.
 //
 // A number that doesn't fit its type, inferred or set, single value or array element, is an
 // error, and nothing is sent. What is checked depends on the type:

@@ -232,19 +232,20 @@ server has already acted by then: the values are written, the subscription is cr
 
 #### Request options
 The options map of `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh` is sent
-verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`,
-see below). XML whitespace around a key is trimmed; a key that is empty then is left out,
-and two keys that are equal then are an error. A value is sent in its text form. `nil` and a nil pointer,
-slice, map, channel or function are errors, even with a `String` method, and so is a slice, map,
-struct, pointer, channel or function without a `String` method (or one like it). For `Read`'s
-`"MaxAge"`, only `nil` and a nil `*int` mean "not set". A key has to be an XML name without a colon (no space, quote
-or `<` within it, for example), and values follow [Text in requests](#text-in-requests); which attribute a key names is not checked.
-The attributes the specification defines there are
+verbatim as attributes of the request's `<Options>` element (except `Read`'s `"MaxAge"`, see
+below, and `Write`'s `"ReturnValuesOnReply"`, see [Write](#write)). XML whitespace around a
+key is trimmed; a key that is empty then is left out, and two keys that are equal then are an
+error. A value is sent in its text form. `nil` and a nil pointer, slice, map, channel or
+function are errors, even with a `String` method, and so is a slice, map, struct, pointer,
+channel or function without a `String` method (or one like it). For `Read`'s `"MaxAge"`, only
+`nil` and a nil `*int` mean "not set". A key has to be an XML name without a colon (no space,
+quote or `<` within it, for example), and values follow [Text in requests](#text-in-requests);
+which attribute a key names is not checked. The attributes the specification defines there are
 `ReturnErrorText`, `ReturnDiagnosticInfo`, `ReturnItemTime`, `ReturnItemPath`,
 `ReturnItemName`, `RequestDeadline`, `ClientRequestHandle` and `LocaleID`; names are
-case-sensitive. Other keys, e.g. `WaitTime` or `ReturnValuesOnReply`, do not set the
-request attribute of that name. The `ClientRequestHandle` argument replaces a key of that
-name.
+case-sensitive. Other keys, e.g. `WaitTime`, do not set the request attribute of that name;
+`ReturnValuesOnReply` does so for `Write` only. The `ClientRequestHandle` argument replaces a
+key of that name.
 
 `Server.LocaleID` is sent with every request that can carry a locale (all but
 `SubscriptionCancel`), so that texts come in that language. If it is empty, no `LocaleID`
@@ -327,10 +328,18 @@ fmt.Println(writeResponse.ItemResults())
 Of each item, `Write` sends `ItemPath`, `ItemName` and `Value`, together with its client
 item handle; set `ItemPath` as well if the server addresses items by path and name.
 `Quality`, `Timestamp` and `ValueTypeQualifier` set in a `TItem` are not sent.
-`ReturnValuesOnReply` is always sent as true. For a write-only item the specification says
-that the server returns `E_WRITEONLY` and a null value (section 3.4.1), so `Write` returns an
+
+By default the server is asked to read the items after the write and to return their values
+(`ReturnValuesOnReply` is sent as true). Set the option `"ReturnValuesOnReply": false` to
+switch that off; the returned items then have no values. The option takes a `bool` or one of
+the strings `"true"`, `"false"`, `"1"` and `"0"`; anything else, also `nil`, is an error, and
+nothing is sent.
+
+With `ReturnValuesOnReply` true the specification says that the server returns `E_WRITEONLY`
+and a null value for a write-only item (section 3.4.1), so `Write` returns an
 `*OpcResponseError` naming that item although its value may have been written. The code is
-about returning the value: don't repeat the write because of it alone.
+about returning the value: don't repeat the write because of it alone. With false no value is
+returned, so that this code is not to be expected.
 
 `Value.Value` must not be `nil`, even if `Value.Type` is set: `Write` then returns an
 error without contacting the server. Keep this in mind when writing back values from a
@@ -550,7 +559,8 @@ true in `Read`, `Write`, `Subscribe` and `SubscriptionPolledRefresh`.
 `Browse`, `GetProperties`, `Read` and `SubscriptionPolledRefresh` routinely return this
 error next to a usable response, e.g. for an item that lacks an optional property
 (`E_INVALIDPID`) or for a write-only item (`E_WRITEONLY`). `Write` does so for a write-only
-item too, see [Write](#write). Use `errors.As` to tell it from a failed call.
+item too, unless `ReturnValuesOnReply` is false, see [Write](#write). Use `errors.As` to tell
+it from a failed call.
 
 Success codes such as `S_CLAMP`, `S_UNSUPPORTEDRATE` or `S_DATAQUEUEOVERFLOW`, with which
 the response is usable, produce no error: look for them in `ItemResults()`. If the response

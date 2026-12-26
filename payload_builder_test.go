@@ -1803,3 +1803,78 @@ func TestRequestsWithEmptyNames(t *testing.T) {
 		})
 	}
 }
+
+// TestWriteReturnValuesOnReplyOption pins down that the "ReturnValuesOnReply" key of Write's
+// options sets the required attribute of <Write> (p. 51, section 3.4.1), true without the key,
+// and never an attribute of <Options>, which has none of that name.
+func TestWriteReturnValuesOnReplyOption(t *testing.T) {
+	s, request := requestServer(t)
+	write := func(options map[string]interface{}) error {
+		crh, cih := "crh1", []string{"h0"}
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}}}, &crh, &cih, "", options)
+		return err
+	}
+	const key = "ReturnValuesOnReply"
+	for _, tc := range []struct {
+		options map[string]interface{}
+		want    string
+	}{
+		{nil, "true"},
+		{map[string]interface{}{"ReturnItemName": true}, "true"},
+		{map[string]interface{}{key: true}, "true"},
+		{map[string]interface{}{key: false}, "false"},
+		{map[string]interface{}{key: "true"}, "true"},
+		{map[string]interface{}{key: "false"}, "false"},
+		{map[string]interface{}{key: "1"}, "true"},
+		{map[string]interface{}{key: "0"}, "false"},
+		{map[string]interface{}{key: "\t false\r\n"}, "false"},
+		{map[string]interface{}{" " + key: false, "ReturnItemName": true}, "false"},
+	} {
+		before := mergeOptions(tc.options, nil)
+		if err := write(tc.options); err != nil {
+			t.Errorf("%#v: %v", tc.options, err)
+			continue
+		}
+		got := request(t)
+		if want := map[string]string{key: tc.want}; !reflect.DeepEqual(got.Attrs, want) {
+			t.Errorf("%#v: expected the attributes %v of <Write>, got %v", tc.options, want, got.Attrs)
+		}
+		wantOptions := map[string]string{"ClientRequestHandle": "crh1"}
+		if tc.options["ReturnItemName"] != nil {
+			wantOptions["ReturnItemName"] = "true"
+		}
+		if options := got.Children[0]; options.Name.Local != "Options" || !reflect.DeepEqual(options.Attrs, wantOptions) {
+			t.Errorf("%#v: expected the attributes %v of <Options>, got %v", tc.options, wantOptions, options)
+		}
+		if len(tc.options) != len(before) || len(before) > 0 && !reflect.DeepEqual(tc.options, before) {
+			t.Errorf("the caller's map was changed from %#v to %#v", before, tc.options)
+		}
+	}
+
+	// Read has no such attribute, there the key stays an option like any other.
+	crh, cih := "crh1", []string{"h0"}
+	if _, err := s.Read(context.Background(), []TItem{{ItemName: "Setpoint"}}, &crh, &cih, "", map[string]interface{}{key: false}); err != nil {
+		t.Fatal(err)
+	}
+	if got := request(t).Children[0].Attrs[key]; got != "false" {
+		t.Errorf("Read: expected the option to be sent on <Options>, got %q", got)
+	}
+}
+
+// TestWriteRejectsAnInvalidReturnValuesOnReply pins down that a value that is neither a bool
+// nor the text of an xsd:boolean is an error naming the option, and nothing is sent.
+func TestWriteRejectsAnInvalidReturnValuesOnReply(t *testing.T) {
+	s, ts := newTestServer(t, func(http.ResponseWriter, *http.Request) {
+		t.Error("server contacted despite an invalid option")
+	})
+	defer ts.Close()
+	yes := true
+	for _, value := range []interface{}{nil, "", " ", "True", "FALSE", "yes", "2", "\u00a0true", 1, 0, 1.0, &yes, (*bool)(nil), []bool{true}} {
+		crh, cih := "", []string(nil)
+		_, err := s.Write(context.Background(), []TItem{{ItemName: "Setpoint", Value: TValue{Value: 1}}}, &crh, &cih, "",
+			map[string]interface{}{"ReturnValuesOnReply": value})
+		if err == nil || !strings.Contains(err.Error(), `option "ReturnValuesOnReply"`) {
+			t.Errorf("%T %q: expected an error naming the option, got %v", value, fmt.Sprint(value), err)
+		}
+	}
+}
