@@ -714,8 +714,8 @@ func valueIsArrayOrSlice(value interface{}) bool {
 // an unsupported Go type, since building a Write payload from it would otherwise fail deep
 // inside XML marshalling with a much less useful error. A nil Value.Value is an error
 // even if Value.Type is set: a Write always has to supply a value, and there is none. So is
-// a value that can't be rendered as the set Value.Type at all, see checkValueKind, and a
-// number that is out of range for its integer type.
+// a value that can't be rendered as the set Value.Type at all, and a number that doesn't fit
+// its type, see checkValueKind.
 //
 // The inferred types of Go integers are: int8 byte, uint8 unsignedByte, int16 short,
 // uint16 unsignedShort, int and int32 int, uint and uint32 unsignedInt, int64 long, uint64
@@ -741,8 +741,8 @@ func setOpcXmlDaTypes(items []TItem) ([]TItem, error) {
 }
 
 // checkValueKind returns an error if value can't be rendered as typ at all, such as a
-// pointer or a slice as an int, or a single value as an array, or if a number in it is out
-// of range for its integer type. It deliberately doesn't check whether the Go type
+// pointer or a slice as an int, or a single value as an array, or if a number in it doesn't
+// fit its type, see checkNumberFits. It deliberately doesn't check whether the Go type
 // matches typ any further: setting Value.Type is how callers force a type, e.g. to send an
 // int as double.
 func checkValueKind(typ string, value interface{}) error {
@@ -750,7 +750,7 @@ func checkValueKind(typ string, value interface{}) error {
 		if err := checkScalarKind(typ, value); err != nil {
 			return err
 		}
-		return checkIntegerRange(typ, value)
+		return checkNumberFits(typ, value)
 	}
 	if !valueIsArrayOrSlice(value) {
 		return fmt.Errorf("a value of type %T can't be written as %s, which takes a slice", value, typ)
@@ -774,7 +774,7 @@ func checkValueKind(typ string, value interface{}) error {
 		if strings.HasPrefix(elemType, "ArrayOf") {
 			err = checkValueKind(elemType, elem)
 		} else {
-			err = checkIntegerRange(elemType, elem)
+			err = checkNumberFits(elemType, elem)
 		}
 		if err != nil {
 			return fmt.Errorf("element %d: %w", i, err)
@@ -783,10 +783,18 @@ func checkValueKind(typ string, value interface{}) error {
 	return nil
 }
 
-// checkIntegerRange returns an error if typ is one of the integer types and value would be
-// written as an integer outside of its range (p. 23, section 2.7.1). A string is the caller's
-// own text and isn't checked.
-func checkIntegerRange(typ string, value interface{}) error {
+// checkNumberFits returns an error if value is a number that typ, one of the integer types or
+// float, doesn't have (p. 23, section 2.7.1): an integer out of range, for an integer type also
+// a fraction, an infinity or NaN, and for float a finite number that rounds to an infinity. A
+// string is the caller's own text and isn't checked.
+func checkNumberFits(typ string, value interface{}) error {
+	rv := reflect.ValueOf(value)
+	if typ == "float" && rv.CanFloat() {
+		if f := rv.Float(); !math.IsInf(f, 0) && math.IsInf(float64(float32(f)), 0) {
+			return fmt.Errorf("%v is out of range for float (at most %v in either direction); pass it without setting Value.Type "+
+				"to send it as double", f, float32(math.MaxFloat32))
+		}
+	}
 	var lowest int64
 	var highest uint64
 	hint := ""
@@ -810,7 +818,7 @@ func checkIntegerRange(typ string, value interface{}) error {
 	default:
 		return nil
 	}
-	if reflect.ValueOf(value).Kind() == reflect.String {
+	if rv.Kind() == reflect.String {
 		return nil
 	}
 	text, err := formatXsdScalar(typ, value)
@@ -818,7 +826,17 @@ func checkIntegerRange(typ string, value interface{}) error {
 		return nil // reported when the value is marshalled
 	}
 	number, ok := new(big.Int).SetString(text, 10)
-	if !ok || number.Cmp(big.NewInt(lowest)) >= 0 && number.Cmp(new(big.Int).SetUint64(highest)) <= 0 {
+	if !ok {
+		switch value.(type) {
+		case *big.Float, *big.Rat:
+		default:
+			if !rv.CanFloat() {
+				return nil // not a number, so nothing is known about its text
+			}
+		}
+		return fmt.Errorf("%s can't be written as %s, which takes a whole number", text, typ)
+	}
+	if number.Cmp(big.NewInt(lowest)) >= 0 && number.Cmp(new(big.Int).SetUint64(highest)) <= 0 {
 		return nil
 	}
 	// A Go int or uint is inferred as int or unsignedInt, although it may hold more.
